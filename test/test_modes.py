@@ -211,12 +211,24 @@ class ValidateInputs(unittest.TestCase):
         self.assertIn("single line", out)
         self.assertNotIn("mode=", gho)
 
-    def test_site_token_fails_in_both_modes_and_is_never_echoed(self):
-        for kw in (dict(mode="local", site_url="https://example.com"), dict(mode="hosted", api_key=KEY, api_url="https://x.test/v1", site="example.com")):
-            rc, out, _ = validate(site_token=TOKEN, **kw)
-            self.assertNotEqual(rc, 0)
-            self.assertIn("site-token is not available yet", out)
-            self.assertEqual([l for l in out.splitlines() if TOKEN in l], [f"::add-mask::{TOKEN}"])
+    def test_site_token_is_local_only_and_is_never_echoed(self):
+        # Local mode: accepted (it sends the deploy receipt), masked, never echoed.
+        rc, out, gho = validate(site_token=TOKEN, mode="local", site_url="https://example.com")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("mode=local", gho)
+        self.assertEqual([l for l in out.splitlines() if TOKEN in l], [f"::add-mask::{TOKEN}"])
+        # Hosted mode: rejected before any request, and still never echoed.
+        rc, out, gho = validate(site_token=TOKEN, mode="hosted", api_key=KEY, api_url="https://x.test/v1", site="example.com")
+        self.assertNotEqual(rc, 0)
+        self.assertIn("site-token is only for mode: local", out)
+        self.assertNotIn("mode=", gho)
+        self.assertEqual([l for l in out.splitlines() if TOKEN in l], [f"::add-mask::{TOKEN}"])
+
+    def test_action_yml_declares_each_input_once(self):
+        text = pathlib.Path(ACTION).read_text()
+        names = re.findall(r"^  ([a-z][a-z-]*):$", text.split("\noutputs:")[0].split("\ninputs:")[1], re.M)
+        self.assertEqual(sorted(names), sorted(set(names)))
+        self.assertIn("site-token", names)
 
     def test_no_message_echoes_a_value_and_the_key_is_masked_first(self):
         rc, out, _ = validate(mode="local", site_url="https://example.com", api_key=KEY)
