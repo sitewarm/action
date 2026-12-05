@@ -57,6 +57,7 @@ Vercel and Cloudflare create `deployment_status` events for every deploy. The ac
 | `version` | `1.0.2` | sitewarm CLI release, without the leading `v`. Only versions pinned in the action together with their SHA-256 are accepted (today: `1.0.2`). Anything that is not a semantic version fails, and a valid version that is not pinned fails with the list of pinned ones; neither makes any request. Empty means the default. A new CLI version arrives with a new release of the action. The download is verified against the pinned SHA-256 before it runs. |
 | `site-token` | empty | Optional, local mode only. A sitewarm site token (`swr_...`) from your site page. Store it as a secret. See [Deploy history](#deploy-history-optional). Setting it in hosted mode fails the step. |
 | `receipt-endpoint` | `https://sitewarm.dev/api/ingest/deploy-receipts` | Where the receipt goes when `site-token` is set. Must be `https`. |
+| `receipt-fail-on` | `never` | Local mode, needs `site-token`. `never`: a receipt that cannot be sent never fails the step. `regression`: fail the step when sitewarm reports new regressions since the previous receipt, or when the receipt could not be saved. `not-warm`: also fail when a checked page is not served from cache. The Check is always published first. See [Failure policy](#failure-policy). |
 | `github-token` | the workflow token | Needs `checks: write`, `deployments: read` and `contents: read`. |
 
 Output: `conclusion` (`success`, `neutral` or `failure`). `run-id`, `hit-ratio` and `report-url` are empty in local mode.
@@ -124,18 +125,54 @@ The first run is the baseline and compares nothing. The comparison uses the stat
 
 ## Deploy history (optional)
 
-Set `site-token` to also send the result of each deploy to sitewarm, which keeps the history and compares deploys:
+Set `site-token` to also send the result of each deploy to sitewarm. sitewarm keeps the history, compares the deploy with the previous one, and the action shows the answer in the Check and in the job summary. Give the job `checks: write`:
 
 ```yaml
+permissions:
+  contents: read
+  checks: write
+  deployments: read
+
+jobs:
+  receipt:
+    runs-on: ubuntu-latest
+    steps:
       - uses: sitewarm/action@v1
         with:
           site-url: https://www.example.com
           site-token: ${{ secrets.SITEWARM_SITE_TOKEN }}
 ```
 
-What is sent, over HTTPS to `receipt-endpoint`: the repository name, commit SHA and ref, the run id, the environment, the CLI version, the runner's PoP, and for each checked URL and profile its URL, HTTP status, cache state, indexability, canonical URL, TTFB and whether it was warmed. No header values, cookies or page bodies are sent. Redirects are not followed, so the token only goes to that endpoint.
+The token is a site token (`swr_...`) from your site page. Store it as a secret. The action masks it in the logs, never prints it, keeps it off command lines, and sends it only to `receipt-endpoint` over HTTPS. Redirects are not followed.
 
-This step never changes the Check. If the token is wrong or sitewarm is unreachable, the Check is published as usual and its summary says the receipt was not saved. The canonical URL and the `warmed` flag need a CLI release newer than 1.0.2; with `version` 1.0.2 they are left out or `false`.
+What is sent: the repository name, commit SHA and ref, the run id, the environment, the CLI version, the runner's PoP, and for each checked URL and profile its URL, HTTP status, cache state, indexability, canonical URL, TTFB and whether it was warmed. No header values, cookies or page bodies are sent.
+
+What you get back, under "Deploy history" in the Check and the job summary:
+
+- how many pages sitewarm measured and how many of them are served from cache (the warm share);
+- how many regressions are new since the previous receipt, how many pages recovered, and how many flip between HIT and not HIT;
+- a table of the worst pages (at most 10): pages that now return an error, became `noindex`, are no longer a HIT, or changed canonical;
+- the site name. The answer has no link to a page for this deploy yet, so the action shows none.
+
+Everything that comes from the answer is escaped and put in code spans before it is written to the Check, so a URL in it is never turned into a link. The first receipt of a site is the baseline and compares nothing. An answer larger than 256 KiB is ignored. Failed sends are retried at most twice, and the waits never go past 60 seconds in total, whatever the server asks for.
+
+### Without `checks: write`
+
+The Check is created with the workflow token. If the token cannot write checks (this applies with or without `site-token`), the action prints a warning, writes the same result to the job summary, and adds a line saying how to fix it: give the job `permissions: checks: write` (with `contents: read` and `deployments: read`), or pass a `github-token` that has them. The deploy and the step are not affected.
+
+### Failure policy
+
+By default, deploy history never changes your deploy. A wrong token, a refused receipt (HTTP 401, 413, 429), a server error (5xx), a network error or a timeout only add a warning and a note to the summary, and the Check is published as usual.
+
+To make a bad result fail the step on purpose, set `receipt-fail-on`:
+
+| Value | The step fails when |
+|---|---|
+| `never` (default) | never |
+| `regression` | sitewarm reports new regressions since the previous receipt, or the receipt could not be saved, so the result is unknown |
+| `not-warm` | the same, or any checked page is not served from cache |
+
+The step fails only after the Check is published, so the Check and the summary are always there. `receipt-fail-on` needs `site-token` and local mode. Any other value fails the step before anything runs. The `fail-on` input is different: it decides what turns the Check red and never fails the step.
 
 ## Limits
 

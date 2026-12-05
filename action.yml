@@ -45,6 +45,10 @@ inputs:
     description: Where the deploy receipt is sent when site-token is set. Must be https.
     required: false
     default: https://sitewarm.dev/api/ingest/deploy-receipts
+  receipt-fail-on:
+    description: "Optional, local mode only, needs site-token. never (default): a receipt that cannot be sent or compared never fails the step. regression: fail the step when sitewarm reports new regressions since the previous receipt, or when the receipt could not be saved. not-warm: also fail when a checked page is not served from cache. The Check is always published first."
+    required: false
+    default: never
   github-token:
     description: Token used to create the Check. Needs checks write, deployments read and contents read.
     required: false
@@ -101,6 +105,7 @@ runs:
         WAIT: ${{ inputs.wait }}
         TIMEOUT: ${{ inputs.timeout }}
         SITE_TOKEN: ${{ inputs.site-token }}
+        RECEIPT_FAIL_ON: ${{ inputs.receipt-fail-on }}
       run: |
         set -euo pipefail
         # Mask first, so no later line can print a credential. Messages below name inputs and never echo values.
@@ -109,14 +114,17 @@ runs:
         if [ -n "$SITE_TOKEN" ]; then mask "$SITE_TOKEN"; fi
         fail() { echo "::error title=sitewarm::$1"; exit 1; }
         case "$API_KEY$SITE_TOKEN" in *$'\n'*|*$'\r'*) fail "api-key and site-token must be a single line." ;; esac
+        case "${RECEIPT_FAIL_ON:-never}" in never|regression|not-warm) ;; *) fail "receipt-fail-on must be never, regression or not-warm." ;; esac
         case "$MODE" in
           local)
+            if [ "${RECEIPT_FAIL_ON:-never}" != "never" ] && [ -z "$SITE_TOKEN" ]; then fail "receipt-fail-on needs site-token. Set site-token, or remove receipt-fail-on."; fi
             for pair in "api-key:$API_KEY" "api-url:$API_URL" "site:$SITE" "wait:$WAIT" "timeout:$TIMEOUT"; do
               if [ -n "${pair#*:}" ]; then fail "${pair%%:*} is only for mode: hosted, but mode is local. Remove it, or set mode: hosted."; fi
             done
             ;;
           hosted)
             if [ -n "$SITE_TOKEN" ]; then fail "site-token is only for mode: local, but mode is hosted. Remove it, or set mode: local."; fi
+            if [ "${RECEIPT_FAIL_ON:-never}" != "never" ]; then fail "receipt-fail-on is only for mode: local, but mode is hosted. Remove it, or set mode: local."; fi
             if [ -z "$API_KEY" ]; then
               fail "api-key is empty in mode: hosted. Pass it from a secret. Secrets are empty on pull requests from forks; hosted mode never falls back to a local run."
             fi
@@ -230,9 +238,12 @@ runs:
                 | jq -r --arg s "$SHA" '[.[].sha] | map(select(. != $s)) | unique_by(.) | .[0:5][]' 2>/dev/null)" || shas=""
         for s in $shas; do
           summary="$(curl -fsS -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
-                     "$api/commits/$s/check-runs?check_name=sitewarm" 2>/dev/null | jq -r '.check_runs[0].output.summary // empty' 2>/dev/null)" || continue
-          blob="$(printf '%s' "$summary" | grep -o 'sitewarm-receipt:v1:[A-Za-z0-9+/=]*' | head -1 | cut -d: -f3)" || true
-          if [ -n "${blob:-}" ] && printf '%s' "$blob" | base64 -d 2>/dev/null | gunzip -c > "$out" 2>/dev/null && jq -e type "$out" >/dev/null 2>&1; then break; fi
+                     "$api/commits/$s/check-runs?check_name=sitewarm" 2>/dev/null | jq -r '[.check_runs[] | select(.app.slug == "github-actions")][0].output.summary // empty' 2>/dev/null)" || continue
+          # Only a line that is exactly the marker counts (a URL or a title cannot make one: newlines are removed from them),
+          # the last such line wins, and the content must be a compact state array before it is used.
+          blob="$(printf '%s\n' "$summary" | tr -d '\r' | grep -E '^<!-- sitewarm-receipt:v1:[A-Za-z0-9+/=]+ -->$' | tail -1 | sed -E 's/^<!-- sitewarm-receipt:v1:([A-Za-z0-9+\/=]+) -->$/\1/')" || true
+          if [ -n "${blob:-}" ] && printf '%s' "$blob" | base64 -d 2>/dev/null | gunzip -c 2>/dev/null | head -c 4000000 > "$out" \
+             && jq -e 'type == "array" and length <= 1000 and all(.[]; type == "object" and (.k | type) == "string" and (.s | type) == "string")' "$out" >/dev/null 2>&1; then break; fi
           : > "$out"
         done
         [ -s "$out" ] && echo "Found the previous receipt." || echo "No previous receipt: this run is the baseline."
@@ -408,17 +419,31 @@ runs:
       env:
         SITE_TOKEN: ${{ inputs.site-token }}
         ENDPOINT: ${{ inputs.receipt-endpoint }}
+        POLICY: ${{ inputs.receipt-fail-on }}
         REPORT: ${{ steps.scan.outputs.report }}
         SHA: ${{ steps.guard.outputs.sha }}
         ENV_NAME: ${{ steps.guard.outputs.environment }}
         OUT: ${{ runner.temp }}/sitewarm-out
       run: |
-        # Optional and never fatal: whatever happens here, the Check below is published and its conclusion is unchanged.
+        # Optional. By default it never fails: whatever happens here, the Check below is published and its conclusion is unchanged.
+        # Only receipt-fail-on (regression or not-warm) can make a later step fail on purpose, and only after the Check is published.
         set -uo pipefail
         echo "::add-mask::$SITE_TOKEN"
+        POLICY="${POLICY:-never}"
+        : > "$OUT/receipt-policy.txt"
         note() { printf '\n\n%s\n' "$1" >> "$OUT/summary.md"; }
-        case "$SITE_TOKEN" in swr_?*) ;; *) echo "::warning title=sitewarm::site-token does not look like a sitewarm site token (swr_...). The deploy receipt was not sent."; exit 0;; esac
-        case "$ENDPOINT" in https://?*) ;; *) echo "::warning title=sitewarm::receipt-endpoint must start with https://. The deploy receipt was not sent."; exit 0;; esac
+        # The reasons are fixed text built here, so nothing from the response reaches a log line.
+        want_fail() { if [ "$POLICY" != "never" ]; then printf '%s' "$1" > "$OUT/receipt-policy.txt"; fi; return 0; }
+        policy_line() {
+          if [ "$POLICY" = "never" ]; then echo "This does not fail the deploy (\`receipt-fail-on\` is \`never\`)."
+          else echo "\`receipt-fail-on: $POLICY\` is set, so this step fails after the Check is published."; fi
+        }
+        skip_note() {
+          want_fail "the receipt was not sent: $1"
+          note "### Deploy history"$'\n\n'"The deploy receipt was not sent: $1."$'\n\n'"$(policy_line)"
+        }
+        case "$SITE_TOKEN" in swr_?*) ;; *) echo "::warning title=sitewarm::site-token does not look like a sitewarm site token (swr_...). The deploy receipt was not sent."; skip_note "site-token does not look like a sitewarm site token"; exit 0;; esac
+        case "$ENDPOINT" in https://?*) ;; *) echo "::warning title=sitewarm::receipt-endpoint must start with https://. The deploy receipt was not sent."; skip_note "receipt-endpoint must start with https://"; exit 0;; esac
         ref="${GITHUB_REF:-}"
         if [ "$GITHUB_EVENT_NAME" = "workflow_run" ]; then
           b="$(jq -r '.workflow_run.head_branch // empty' "$GITHUB_EVENT_PATH" 2>/dev/null)"; [ -n "$b" ] && ref="refs/heads/$b"
@@ -444,20 +469,113 @@ runs:
                       + (if .indexability then {indexability: .indexability} else {} end)
                       + (if .canonical then {canonical: .canonical} else {} end)
                       + (if .ttfb_final_ms != null then {ttfb_ms: .ttfb_final_ms} else {} end)]}' > "$req"; then
-          echo "::warning title=sitewarm::Could not build the deploy receipt from the report. It was not sent."; exit 0
+          echo "::warning title=sitewarm::Could not build the deploy receipt from the report. It was not sent."; skip_note "it could not be built from the report"; exit 0
         fi
-        # No redirects are followed, so the token is only ever sent to the endpoint. The receipt is idempotent per run, so retrying is safe.
-        rm -f "$resp"
-        code="$(curl -sS -o "$resp" -w '%{http_code}' --max-time 20 --retry 2 --retry-connrefused -X POST \
-                -H "Authorization: Bearer $SITE_TOKEN" -H 'Content-Type: application/json' --data-binary @"$req" "$ENDPOINT")" || code=000
-        if [ "$code" = "200" ]; then
-          link="$(jq -r '.site.url // empty' "$resp" 2>/dev/null | tr -cd '[:print:]' | head -c 300)"
-          case "$link" in https://*) note "Deploy history: $link";; *) note "Deploy history was saved.";; esac
+        # --proto =https: nothing but https, ever. No redirects are followed, so the token only goes to the endpoint.
+        # The receipt is idempotent per run, so retrying is safe. The two limits can be lowered on the runner (tests do).
+        # The token goes in a header file (mode 600, removed on exit), never on a command line.
+        hdr="$(mktemp "$OUT/hdr.XXXXXX")"; hdrs="$OUT/receipt-headers.txt"
+        trap 'rm -f "$hdr" "$hdrs"' EXIT
+        printf 'Authorization: Bearer %s\n' "$SITE_TOKEN" > "$hdr"
+        # Retries are done here, not by curl, so that the total time is bounded whatever Retry-After says: a wait never
+        # exceeds 10 seconds and never goes past the time budget. The receipt is idempotent per run, so retrying is safe.
+        # The limits can be lowered on the runner (tests do). The answer is capped at 256 KiB.
+        tries="${SITEWARM_RECEIPT_RETRY:-2}"; budget="${SITEWARM_RECEIPT_RETRY_MAX_TIME:-60}"; n=0; started=$SECONDS; big=0
+        while :; do
+          rm -f "$resp" "$hdrs"; big=0
+          code="$(curl -sS --proto '=https' -o "$resp" -D "$hdrs" -w '%{http_code}' --max-time "${SITEWARM_RECEIPT_MAX_TIME:-20}" --max-filesize 262144 \
+                  -X POST -H @"$hdr" -H 'Content-Type: application/json' --data-binary @"$req" "$ENDPOINT" 2>/dev/null)"; rc=$?
+          if [ "$rc" -eq 63 ]; then big=1; elif [ "$rc" -ne 0 ]; then code=000; fi
+          case "$code" in [0-9][0-9][0-9]) ;; *) code=000;; esac
+          if [ -f "$resp" ] && [ "$(wc -c < "$resp" | tr -d ' ')" -gt 262144 ]; then big=1; fi
+          [ "$big" -eq 0 ] || break
+          case "$code" in 000|408|429|500|502|503|504) ;; *) break;; esac
+          [ "$n" -lt "$tries" ] || break
+          delay=$((1 << n))
+          ra="$(grep -i '^retry-after:' "$hdrs" 2>/dev/null | tail -1 | tr -dc '0-9' | head -c 6)"
+          [ -z "$ra" ] || delay=$((10#$ra))
+          [ "$delay" -le 10 ] || delay=10
+          left=$((budget - (SECONDS - started)))
+          [ "$delay" -lt "$left" ] || break
+          sleep "$delay"; n=$((n + 1))
+        done
+        # What follows from the response is untrusted text: read as data, escaped for Markdown, capped.
+        body='{}'
+        if [ "$big" -eq 0 ] && [ -s "$resp" ]; then body="$(jq -c 'if type == "object" then . else {} end' "$resp" 2>/dev/null)" || body='{}'; fi
+        [ -n "$body" ] || body='{}'
+        valid=0
+        if [ "$code" = "200" ] && [ "$big" -eq 0 ] && printf '%s' "$body" | jq -e '(.summary | type) == "object" and (.summary.regressions | type) == "number" and (.diff | type) == "array"' >/dev/null 2>&1; then valid=1; fi
+        if [ "$big" -eq 1 ]; then
+          section="### Deploy history"$'\n\n'"The answer from sitewarm was larger than 256 KiB and was ignored, so the result is unknown."$'\n\n'"$(policy_line)"
         else
-          c="$(jq -r '.code // empty' "$resp" 2>/dev/null | tr -cd 'a-z0-9_-' | head -c 64)"
-          a="$(jq -r '.action // empty' "$resp" 2>/dev/null | tr -cd '[:print:]' | tr -d '`|' | head -c 200)"
-          echo "::warning title=sitewarm::The deploy receipt was not saved (HTTP $code${c:+, $c}). The Check is not affected."
-          note "Deploy history was not saved (HTTP $code${c:+, $c})${a:+: $a}"
+        section="$(jq -rn --argjson r "$body" --arg code "$code" --arg valid "$valid" --arg policy "$POLICY" --slurpfile rep "$REPORT" '
+          def oneline: if . == null then "" else (tostring | gsub("[\r\n]+"; " ")) end;
+          def esc: oneline | gsub("\\\\"; "\\\\") | gsub("&"; "&amp;") | gsub("\\|"; "\\|") | gsub("\\["; "\\[") | gsub("\\]"; "\\]") | gsub("<"; "&lt;") | gsub(">"; "&gt;") | gsub("@"; "&#64;") | gsub("`"; "\\`");
+          def code1: oneline | gsub("`"; ([39] | implode)) | gsub("\\|"; "\\|");
+          def path: (. | tostring | sub("^https?://[^/]+"; "") | if . == "" then "/" else . end);
+          def clip($n): if length > $n then .[0:$n] + "..." else . end;
+          def safecode: if type == "string" and test("^[a-z0-9_-]{1,64}$") then . else "" end;
+          def safehost: if type == "string" and test("^[A-Za-z0-9.-]{1,253}$") then . else "" end;
+          # Values from the answer go in code spans, so GitHub does not turn a URL in them into a link.
+          def cs($n): (oneline | clip($n) | gsub("`"; ([39] | implode)) | gsub("\\|"; "\\|")) as $v | if $v == "" then "" else "`" + $v + "`" end;
+          def policyline: if $policy == "never" then "This does not fail the deploy (`receipt-fail-on` is `never`)." else "`receipt-fail-on: " + $policy + "` is set, so this step fails after the Check is published." end;
+          def kindtext: if . == "status-regression" then "Error status" elif . == "indexability-regression" then "Became noindex" elif . == "cache-regression" then "No longer a HIT" elif . == "canonical-change" then "Canonical changed" else esc end;
+          def rank: if .kind == "status-regression" then 0 elif .kind == "indexability-regression" then 1 elif .kind == "cache-regression" then (if .unstable == true then 4 else 2 end) elif .kind == "canonical-change" then 3 else 9 end;
+          def num: if type == "number" then floor else 0 end;
+          ($rep[0].results | map(select(.state != "skipped-robots" and .state != "incomplete"))) as $ver
+          | ($ver | length) as $nver | ($ver | map(select(.state == "hit")) | length) as $nhit
+          | if $code == "200" and $valid == "1" then
+              (($r.summary.regressions) | num) as $reg
+              | (($r.diff // []) | if type == "array" then . else [] end | map(select(type == "object" and .kind != "recovered")) | sort_by(rank)) as $worst
+              | ($r.site.hostname | safehost) as $host
+              | "### Deploy history\n\n"
+                + (if $r.baseline == true then "First receipt for this site: this is the baseline, nothing to compare yet."
+                   elif $r.compared_to == null then "Nothing was compared: there is no earlier receipt of another commit for this site (or this environment is not compared)."
+                   else "Compared with the previous receipt (commit `" + (($r.compared_to.commit_sha // "") | code1 | .[0:12]) + "`): **" + ($reg | tostring) + " new regressions**, "
+                        + (($r.summary.recovered) | num | tostring) + " recovered, " + (($r.summary.unstable) | num | tostring) + " unstable (flipping between HIT and not HIT), " + (($r.summary.unchanged) | num | tostring) + " unchanged." end)
+                + "\n\n" + ((($r.accepted_urls | if type == "number" then floor else $nver end)) | tostring) + " pages measured by sitewarm"
+                + (if $nver > 0 then "; warm: " + (($nhit * 100 / $nver | floor) | tostring) + "% (" + ($nhit | tostring) + " of " + ($nver | tostring) + " are served from cache)" else "" end) + "."
+                + (if ($r.dropped_urls | num) > 0 then " " + (($r.dropped_urls | num) | tostring) + " URLs were left out because they are not on your verified site." else "" end)
+                + (if $host != "" then "\n\nSite: `" + $host + "`" else "" end)
+                + (if ($worst | length) > 0 then
+                    "\n\n| Page | Change | Was | Now |\n|---|---|---|---|\n"
+                    + ($worst[0:10] | map("| `" + (.url | path | clip(120) | code1) + "`" + (if .profile == "mobile" then " (mobile)" else "" end) + " | " + (.kind | kindtext) + (if .unstable == true then " (unstable)" else "" end) + " | " + (.from | cs(80)) + " | " + (.to | cs(80)) + " |") | join("\n"))
+                    + (if ($worst | length) > 10 then "\n\nand " + ((($worst | length) - 10) | tostring) + " more in sitewarm." else "" end)
+                   else "" end)
+            else
+              "### Deploy history\n\nThe deploy receipt was not saved ("
+              + (if $code == "200" then "the answer was not in the expected format, so the result is unknown"
+                 elif $code == "000" then "sitewarm could not be reached: network error or timeout"
+                 else "HTTP " + $code + (($r.code | safecode) as $c | if $c != "" then ", " + $c else "" end) end) + "). "
+              + (if $code == "401" then "Check that the site token secret is set and not revoked. "
+                 elif $code == "403" then "Verify the site in sitewarm again. "
+                 elif $code == "402" then "Deploy history is paused for this site. "
+                 elif $code == "409" then "The site is paused, or this run already has a different receipt. "
+                 elif $code == "413" then "The receipt was too large: lower `top`. "
+                 elif $code == "422" then "Update the sitewarm Action. "
+                 elif $code == "429" then "Too many receipts for this site this hour; it will work again later. "
+                 elif ($code | startswith("5")) or $code == "000" then "This is on the sitewarm side; the result of your deploy is not affected by it. "
+                 else "" end)
+              + (($r.action | cs(200)) as $a | if $a != "" then "Server note: " + $a + " " else "" end)
+              + "\n\n" + policyline
+            end' 2>/dev/null)"
+        fi
+        if [ -z "$section" ]; then section="### Deploy history"$'\n\n'"The deploy receipt was sent (HTTP $code), but its answer could not be shown."; fi
+        note "$section"
+        if [ "$big" -eq 1 ]; then
+          want_fail "the answer from sitewarm was too large, so the result could not be confirmed"
+        elif [ "$code" = "200" ] && [ "$valid" != "1" ]; then
+          want_fail "the answer from sitewarm was not understood, so the result could not be confirmed"
+        elif [ "$code" = "200" ]; then
+          reg="$(printf '%s' "$body" | jq -r '(.summary.regressions // 0) | if type == "number" then floor else 0 end' 2>/dev/null || echo 0)"
+          nw="$(jq -r '[.results[] | select(.state != "hit" and .state != "skipped-robots" and .state != "incomplete")] | length' "$REPORT" 2>/dev/null || echo 0)"
+          case "$POLICY" in
+            regression) if [ "${reg:-0}" -gt 0 ]; then want_fail "$reg new regressions since the last receipt"; fi;;
+            not-warm) if [ "${reg:-0}" -gt 0 ] || [ "${nw:-0}" -gt 0 ]; then want_fail "${reg:-0} new regressions and ${nw:-0} pages not served from cache"; fi;;
+          esac
+        else
+          echo "::warning title=sitewarm::The deploy receipt was not saved (HTTP $code). The Check is not affected."
+          want_fail "the receipt was not saved (HTTP $code), so the result could not be confirmed"
         fi
         exit 0
 
@@ -482,6 +600,23 @@ runs:
                 "${GITHUB_API_URL:-https://api.github.com}/repos/$GITHUB_REPOSITORY/check-runs" -d "$body")" || code=000
         if [ "$code" != "201" ]; then
           echo "::warning title=sitewarm::The Check could not be created (HTTP $code). The result is in the job summary. Add 'checks: write' to the workflow permissions."
+        fi
+
+    - name: Finish the receipt
+      if: always() && steps.validate.outputs.mode == 'local' && steps.guard.outputs.run == 'true'
+      shell: bash
+      env:
+        OUT: ${{ runner.temp }}/sitewarm-out
+      run: |
+        set -uo pipefail
+        # The Check could not be created (most often the workflow token has no checks: write): the job summary above has the whole result.
+        if [ -s "$OUT/summary.md" ] && ! jq -e '(.id // null) | type == "number"' "$OUT/check-response.json" >/dev/null 2>&1; then
+          printf '\n%s\n' "The Check was not created, so this result is only in the job summary. To get the Check, give the job \`permissions: checks: write\` (with \`contents: read\` and \`deployments: read\`), or pass a \`github-token\` that has them." >> "$GITHUB_STEP_SUMMARY"
+        fi
+        reason="$(cat "$OUT/receipt-policy.txt" 2>/dev/null || true)"
+        if [ -n "$reason" ]; then
+          echo "::error title=sitewarm::receipt-fail-on stopped this step: $reason."
+          exit 1
         fi
 
     - name: Warm and verify (hosted)
