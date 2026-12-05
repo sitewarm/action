@@ -423,7 +423,7 @@ class FinishStep(unittest.TestCase):
         order = [m.group(1) for m in re.finditer(r"^    - name: (.+)$", text, re.M)]
         self.assertEqual(order.index(FINISH), order.index("Publish the Check") + 1)
         block = re.search(r"    - name: " + FINISH + r"\n(?:      .*\n|\n)*", text).group(0)
-        self.assertIn("if: always() && steps.validate.outputs.mode == 'local' && steps.guard.outputs.run == 'true'", block)
+        self.assertIn("\n      if: always() && steps.validate.outputs.mode == 'local' && steps.guard.outputs.run == 'true'\n", block)
 
 
 @unittest.skipUnless(shutil.which("jq") and shutil.which("gzip") and shutil.which("base64"), "needs jq, gzip and base64")
@@ -475,6 +475,17 @@ class PreviousMarker(unittest.TestCase):
 
     def test_a_check_from_another_app_is_not_trusted(self):
         self.assertEqual(self.read_prev(self.marker(self.GOOD) + "\n", slug="someone-else"), "")
+
+
+class IfExpressions(unittest.TestCase):
+    def test_every_if_has_balanced_quotes_and_parentheses(self):
+        lines = [l for l in pathlib.Path(ACTION).read_text().split("\n") if re.match(r"^      if: ", l)]
+        self.assertGreaterEqual(len(lines), 10)
+        for l in lines:
+            expr = l.split("if: ", 1)[1]
+            self.assertEqual(expr.count("'") % 2, 0, l)
+            self.assertEqual(expr.count("("), expr.count(")"), l)
+            self.assertNotIn("''", expr.replace("!= ''", "").replace("== ''", ""), l)
 
 
 class ReceiptFailOnInput(unittest.TestCase):

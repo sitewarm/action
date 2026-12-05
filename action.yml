@@ -603,7 +603,7 @@ runs:
         fi
 
     - name: Finish the receipt
-      if: always() && steps.validate.outputs.mode == 'local' && steps.guard.outputs.run == 'true''
+      if: always() && steps.validate.outputs.mode == 'local' && steps.guard.outputs.run == 'true'
       shell: bash
       env:
         OUT: ${{ runner.temp }}/sitewarm-out
