@@ -143,7 +143,7 @@ jobs:
           site-token: ${{ secrets.SITEWARM_SITE_TOKEN }}
 ```
 
-The token is a site token (`swr_...`) from your site page. Store it as a secret. The action masks it in the logs, never prints it, and sends it only to `receipt-endpoint` over HTTPS. Redirects are not followed.
+The token is a site token (`swr_...`) from your site page. Store it as a secret. The action masks it in the logs, never prints it, keeps it off command lines, and sends it only to `receipt-endpoint` over HTTPS. Redirects are not followed.
 
 What is sent: the repository name, commit SHA and ref, the run id, the environment, the CLI version, the runner's PoP, and for each checked URL and profile its URL, HTTP status, cache state, indexability, canonical URL, TTFB and whether it was warmed. No header values, cookies or page bodies are sent.
 
@@ -152,13 +152,13 @@ What you get back, under "Deploy history" in the Check and the job summary:
 - how many pages sitewarm measured and how many of them are served from cache (the warm share);
 - how many regressions are new since the previous receipt, how many pages recovered, and how many flip between HIT and not HIT;
 - a table of the worst pages (at most 10): pages that now return an error, became `noindex`, are no longer a HIT, or changed canonical;
-- a link to the deploy in sitewarm when the answer includes one.
+- the site name. The answer has no link to a page for this deploy yet, so the action shows none.
 
-Everything that comes from the answer is escaped before it is written to the Check. The first receipt of a site is the baseline and compares nothing.
+Everything that comes from the answer is escaped and put in code spans before it is written to the Check, so a URL in it is never turned into a link. The first receipt of a site is the baseline and compares nothing. An answer larger than 256 KiB is ignored. Failed sends are retried at most twice, and the waits never go past 60 seconds in total, whatever the server asks for.
 
 ### Without `checks: write`
 
-The Check is created with the workflow token. If the token cannot write checks, the action prints a warning, writes the same result to the job summary, and adds a line saying how to fix it: give the job `permissions: checks: write` (with `contents: read` and `deployments: read`), or pass a `github-token` that has them. The deploy and the step are not affected.
+The Check is created with the workflow token. If the token cannot write checks (this applies with or without `site-token`), the action prints a warning, writes the same result to the job summary, and adds a line saying how to fix it: give the job `permissions: checks: write` (with `contents: read` and `deployments: read`), or pass a `github-token` that has them. The deploy and the step are not affected.
 
 ### Failure policy
 

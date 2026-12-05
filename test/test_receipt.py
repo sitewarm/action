@@ -71,7 +71,7 @@ class Fake(http.server.BaseHTTPRequestHandler):
 
 
 def ok_response(**over):
-    base = {"receipt_id": "r1", "run_id": "1", "site": {"id": "s", "hostname": "example.com", "url": "https://localhost/app/sites/s/deploys/r1"},
+    base = {"receipt_id": "r1", "run_id": "1", "site": {"id": "s", "hostname": "example.com", "url": "https://example.com/"},
             "baseline": False, "compared_to": {"receipt_id": "r0", "commit_sha": "f" * 40, "finished_at": "2026-11-01T00:00:00Z"},
             "accepted_urls": 4, "dropped_urls": 0, "diff": [], "summary": {"regressions": 0, "recovered": 0, "unstable": 0, "unchanged": 4}}
     base.update(over)
@@ -100,7 +100,7 @@ class Harness:
         self.srv.server_close()
 
 
-def send(reply, policy="", report="benign-report.json", token=TOKEN, endpoint=None, retry="0", max_time="2"):
+def send(reply, policy="", report="benign-report.json", token=TOKEN, endpoint=None, retry="0", max_time="2", extra_env=None, path_prefix=""):
     """Runs the receipt step against the fake server. Returns (returncode, stdout+stderr, summary, policy_reason, requests)."""
     h = Harness(reply)
     try:
@@ -114,8 +114,10 @@ def send(reply, policy="", report="benign-report.json", token=TOKEN, endpoint=No
                "OUT": str(out), "GITHUB_EVENT_NAME": "push", "GITHUB_EVENT_PATH": str(event), "GITHUB_REF": "refs/heads/main",
                "GITHUB_REPOSITORY": "o/r", "GITHUB_RUN_ID": "42", "GITHUB_RUN_ATTEMPT": "1",
                "CURL_CA_BUNDLE": str(cert_files()[0]), "SITEWARM_RECEIPT_MAX_TIME": max_time, "SITEWARM_RECEIPT_RETRY": retry}
-        full = {"PATH": os.environ["PATH"], "HOME": os.environ.get("HOME", "/tmp")}
+        full = {"PATH": (path_prefix + ":" if path_prefix else "") + os.environ["PATH"], "HOME": os.environ.get("HOME", "/tmp")}
         full.update(env)
+        full.update(extra_env or {})
+        send.last_out = out
         r = subprocess.run(["bash", "-c", step_script(ACTION, SEND)], capture_output=True, text=True, env=full)
         return r.returncode, r.stdout + r.stderr, (out / "summary.md").read_text(), (out / "receipt-policy.txt").read_text(), list(Fake.log)
     finally:
@@ -141,12 +143,13 @@ class ReceiptPosting(unittest.TestCase):
         self.assertIn("### Deploy history", summary)
         self.assertIn("**2 new regressions**, 1 recovered", summary)
         self.assertIn("4 pages measured by sitewarm; warm:", summary)
-        self.assertIn("[Open this deploy in sitewarm](https://localhost/app/sites/s/deploys/r1)", summary)
+        self.assertIn("Site: `example.com`", summary)
+        self.assertNotIn("Open this deploy", summary)  # the answer has no link to a deploy page, so none is shown
         rows = [l for l in summary.split("\n") if l.startswith("| `")]
         self.assertEqual(len(rows), 2)  # recovered pages are not "worst pages"
         self.assertTrue(rows[0].startswith("| `/b`"), rows)  # an error status ranks before a cache regression
         self.assertNotIn("/c", "".join(rows))
-        self.assertTrue(all(unescaped_pipes(r) == 6 for r in rows), rows)
+        self.assertTrue(all(unescaped_pipes(r) == 5 for r in rows), rows)
 
     def test_the_first_receipt_is_a_baseline(self):
         rc, out, summary, _, _ = send({"body": ok_response(baseline=True, compared_to=None)})
@@ -262,12 +265,12 @@ class ReceiptPosting(unittest.TestCase):
              entry("weird-kind <i>", "https://example.com/d", "a", "b", "ok_cause")]
         hostile = ok_response(diff=d, summary={"regressions": 2, "recovered": 0, "unstable": 0, "unchanged": 0},
                               compared_to={"receipt_id": "r0", "commit_sha": "<img src=x>@a`b|c", "finished_at": "x"},
-                              site={"id": "s", "hostname": "example.com", "url": "https://evil.test/app/sites/s)\n![x](https://evil.test/p.png"})
+                              site={"id": "s", "hostname": "evil.test)\n![x](https://evil.test/p.png", "url": "https://evil.test/p.png"})
         rc, out, summary, _, _ = send({"body": hostile})
         self.assertEqual(rc, 0, out)
         section = summary.split("### Deploy history", 1)[1]
-        self.assertNotIn("evil.test/app", section)  # another host: no link at all
-        self.assertNotIn("[Open this deploy", section)
+        self.assertNotIn("Site:", section)  # a hostname that is not a plain hostname is not shown
+        self.assertNotIn("p.png", section)
         for line in section.split("\n"):
             plain = re.sub(r"`[^`]*`", "", line.replace("\\`", ""))
             for bad in ("<", ">", "@"):
@@ -277,16 +280,86 @@ class ReceiptPosting(unittest.TestCase):
             self.assertEqual(plain.count("`"), 0, line)
         rows = [l for l in section.split("\n") if l.startswith("| `")]
         self.assertEqual(len(rows), 2)
-        self.assertTrue(all(unescaped_pipes(r) == 6 for r in rows), rows)
+        self.assertTrue(all(unescaped_pipes(r) == 5 for r in rows), rows)
         self.assertNotIn("<script>", section)
 
-    def test_a_link_is_used_only_for_https_on_the_same_host_as_the_endpoint(self):
-        for url, want in (("https://localhost/app/sites/s/deploys/r1", True), ("https://LOCALHOST:8443/app/sites/s", True),
-                          ("http://localhost/app/sites/s", False), ("https://localhost.evil.test/app/x", False),
-                          ("https://localhost/other", False), ("https://localhost/app/x?a=b", False), ("https://localhost/app/x y", False),
-                          ("javascript:alert(1)", False), (None, False), (7, False), ("https://example.com/", False)):
-            _, _, summary, _, _ = send({"body": ok_response(site={"id": "s", "hostname": "h", "url": url})})
-            self.assertEqual("[Open this deploy in sitewarm](" in summary, want, url)
+    def test_the_site_is_shown_as_a_plain_hostname_and_never_as_a_link_to_a_deploy(self):
+        for host, want in (("example.com", True), ("www.example.co.uk", True), ("x y", False), ("a/b", False), ("<b>", False), (None, False), (7, False)):
+            _, _, summary, _, _ = send({"body": ok_response(site={"id": "s", "hostname": host, "url": "https://example.com/"})})
+            self.assertEqual("Site: `" in summary, want, host)
+            self.assertNotIn("](", summary.split("### Deploy history", 1)[1], host)
+
+    def test_a_response_with_no_earlier_receipt_is_not_called_a_baseline(self):
+        # Real answers: another environment, or a re-run of the only stored commit, give baseline false and compared_to null.
+        _, _, summary, _, _ = send({"body": ok_response(baseline=False, compared_to=None)})
+        self.assertIn("Nothing was compared", summary)
+        self.assertNotIn("baseline", summary)
+
+    def test_bare_urls_from_the_answer_are_never_left_for_github_to_autolink(self):
+        d = [entry(url="https://example.com/a", frm="https://evil.test/from", to="http://evil.test/to www.evil.test", cause=None)]
+        _, _, summary, _, _ = send({"status": 200, "body": ok_response(diff=d, summary={"regressions": 1, "recovered": 0, "unstable": 0, "unchanged": 0})})
+        section = summary.split("### Deploy history", 1)[1]
+        self.assertIn("`https://evil.test/from`", section)
+        self.assertEqual(re.findall(r"(?:https?://|www\.)\S+", re.sub(r"`[^`]*`", "", section)), [])
+        _, _, summary, _, _ = send({"status": 500, "ctype": "application/problem+json", "body": {"code": "internal", "action": "See https://evil.test/x or www.evil.test"}})
+        section = summary.split("### Deploy history", 1)[1]
+        self.assertIn("Server note: `See https://evil.test/x or www.evil.test`", section)
+        self.assertEqual(re.findall(r"(?:https?://|www\.)\S+", re.sub(r"`[^`]*`", "", section)), [])
+
+    def test_a_200_that_is_not_the_expected_answer_is_an_unknown_result_that_fails_when_opted_in(self):
+        malformed = ({"ctype": "text/html", "body": b"<html>proxy page</html>"}, {"body": {}}, {"body": {"summary": {}}}, {"body": {"summary": {"regressions": 0}}},
+                     {"body": {"summary": {"regressions": "0"}, "diff": []}}, {"body": [1]}, {"body": b""})
+        for reply in malformed:
+            for pol in ("regression", "not-warm"):
+                rc, out, summary, reason, _ = send(reply, policy=pol)
+                self.assertEqual(rc, 0, out)
+                self.assertEqual(reason, "the answer from sitewarm was not understood, so the result could not be confirmed", (reply, pol))
+                self.assertIn("not in the expected format", summary)
+                self.assertIn(f"`receipt-fail-on: {pol}` is set", summary)
+            rc, out, summary, reason, _ = send(reply, policy="")
+            self.assertEqual((rc, reason), (0, ""))  # default: still never fails
+            self.assertIn("This does not fail the deploy", summary)
+            self.assertNotIn("Passed", summary)
+
+    def test_an_answer_over_256_kib_is_ignored_and_counts_as_unknown(self):
+        huge = json.dumps(ok_response(diff=[entry(url="https://example.com/" + "x" * 900) for _ in range(400)])).encode()
+        self.assertGreater(len(huge), 262144)
+        rc, out, summary, reason, _ = send({"body": huge}, policy="regression")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("larger than 256 KiB", summary)
+        self.assertIn("too large", reason)
+        rc, out, summary, reason, _ = send({"body": huge})
+        self.assertEqual((rc, reason), (0, ""))
+        self.assertIn("larger than 256 KiB", summary)
+        self.assertNotIn("x" * 50, summary)
+
+    def test_the_token_is_not_on_any_command_line_and_its_header_file_is_removed(self):
+        tmp = pathlib.Path(tempfile.mkdtemp())
+        log = tmp / "args.log"
+        real = shutil.which("curl")
+        shim = tmp / "curl"
+        shim.write_text(f'#!/bin/sh\nprintf "%s\\n" "$*" >> "{log}"\nfor a in "$@"; do case "$a" in @*) f="${{a#@}}"; [ -f "$f" ] && stat -f %Lp "$f" 2>/dev/null >> "{log}.mode" || stat -c %a "$f" >> "{log}.mode";; esac; done\nexec "{real}" "$@"\n')
+        shim.chmod(0o755)
+        rc, out, _, _, reqs = send({"body": ok_response()}, path_prefix=str(tmp))
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(reqs[0]["auth"], "Bearer " + TOKEN)  # still sent, as a header
+        self.assertNotIn(TOKEN, log.read_text())
+        self.assertNotIn("Authorization", log.read_text())
+        self.assertIn("600", (tmp / "args.log.mode").read_text())
+        self.assertEqual([f.name for f in send.last_out.iterdir() if f.name.startswith("hdr.") or f.name == "receipt-headers.txt"], [])
+
+    def test_a_long_retry_after_never_makes_the_step_wait_past_the_budget(self):
+        started = time.time()
+        rc, out, summary, reason, reqs = send({"status": 429, "body": {"code": "rate-limited"}, "headers": {"Retry-After": "3600"}}, retry="5",
+                                              extra_env={"SITEWARM_RECEIPT_RETRY_MAX_TIME": "3"})
+        self.assertLess(time.time() - started, 6)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(len(reqs), 1)  # a 10 second wait does not fit in a 3 second budget
+        self.assertIn("HTTP 429, rate-limited", summary)
+        started = time.time()
+        _, _, _, _, reqs = send({"status": 429, "body": {}, "headers": {"Retry-After": "1"}}, retry="2")
+        self.assertEqual(len(reqs), 3)
+        self.assertLess(time.time() - started, 10)
 
     def test_a_huge_or_malformed_diff_is_capped_and_a_non_json_body_is_survived(self):
         d = [entry(url=f"https://example.com/p{i}") for i in range(60)]
@@ -306,12 +379,14 @@ class ReceiptPosting(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("jq"), "needs jq")
 class FinishStep(unittest.TestCase):
-    def finish(self, check_response, reason=""):
+    def finish(self, check_response, reason="", with_summary=True):
         tmp = pathlib.Path(tempfile.mkdtemp())
         out = tmp / "out"
         out.mkdir()
         if check_response is not None:
             (out / "check-response.json").write_text(check_response)
+        if with_summary:
+            (out / "summary.md").write_text("x\n")
         (out / "receipt-policy.txt").write_text(reason)
         gss = tmp / "summary"
         gss.write_text("")
@@ -325,6 +400,13 @@ class FinishStep(unittest.TestCase):
             self.assertEqual(rc, 0, out)
             self.assertIn("permissions: checks: write", summary)
             self.assertIn("job summary", summary)
+
+    def test_the_note_does_not_depend_on_site_token_and_needs_a_result_to_talk_about(self):
+        text = pathlib.Path(ACTION).read_text()
+        block = re.search(r"    - name: " + FINISH + r"\n(?:      .*\n|\n)*", text).group(0)
+        self.assertNotIn("site-token", block)
+        rc, out, summary = self.finish("", with_summary=False)  # the scan never ran: no summary, so no note
+        self.assertEqual((rc, summary), (0, ""))
 
     def test_a_created_check_adds_nothing(self):
         rc, out, summary = self.finish('{"id": 123, "name": "sitewarm"}')
@@ -341,7 +423,58 @@ class FinishStep(unittest.TestCase):
         order = [m.group(1) for m in re.finditer(r"^    - name: (.+)$", text, re.M)]
         self.assertEqual(order.index(FINISH), order.index("Publish the Check") + 1)
         block = re.search(r"    - name: " + FINISH + r"\n(?:      .*\n|\n)*", text).group(0)
-        self.assertIn("if: always() && steps.validate.outputs.mode == 'local' && steps.guard.outputs.run == 'true' && inputs.site-token != ''", block)
+        self.assertIn("if: always() && steps.validate.outputs.mode == 'local' && steps.guard.outputs.run == 'true'", block)
+
+
+@unittest.skipUnless(shutil.which("jq") and shutil.which("gzip") and shutil.which("base64"), "needs jq, gzip and base64")
+class PreviousMarker(unittest.TestCase):
+    """The previous Production state is read from a marker line in the summary of an earlier Check. A URL in a page cannot forge it."""
+
+    @staticmethod
+    def marker(state):
+        import base64
+        import gzip
+        return "<!-- sitewarm-receipt:v1:" + base64.b64encode(gzip.compress(json.dumps(state).encode())).decode() + " -->"
+
+    def read_prev(self, summary, slug="github-actions"):
+        tmp = pathlib.Path(tempfile.mkdtemp())
+        (tmp / "deployments.json").write_text(json.dumps([{"sha": "a" * 40}]))
+        (tmp / "checks.json").write_text(json.dumps({"check_runs": [{"app": {"slug": slug}, "output": {"summary": summary}}]}))
+        bindir = tmp / "bin"
+        bindir.mkdir()
+        shim = bindir / "curl"
+        shim.write_text(f'#!/bin/sh\ncase "$*" in *check-runs*) cat "{tmp}/checks.json";; *) cat "{tmp}/deployments.json";; esac\n')
+        shim.chmod(0o755)
+        env = {"PATH": f"{bindir}:{os.environ['PATH']}", "RUNNER_TEMP": str(tmp), "GH_TOKEN": "t", "SHA": "b" * 40, "ENV_NAME": "production",
+               "GITHUB_REPOSITORY": "o/r", "GITHUB_API_URL": "https://api.test"}
+        r = subprocess.run(["bash", "-c", step_script(ACTION, "Read the previous Production receipt")], capture_output=True, text=True, env=env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return (tmp / "sitewarm-prev.json").read_text()
+
+    GOOD = [{"k": "https://example.com/|", "u": "https://example.com/", "s": "hit"}]
+    FORGED = [{"k": "https://example.com/|", "u": "https://example.com/", "s": "error"}]
+
+    def test_the_real_marker_is_used(self):
+        got = self.read_prev("text\n\n" + self.marker(self.GOOD) + "\n")
+        self.assertEqual(json.loads(got), self.GOOD)
+
+    def test_a_marker_inside_a_url_or_a_table_row_is_ignored_even_when_it_comes_first(self):
+        forged_row = "| `/a" + self.marker(self.FORGED) + "` | miss |"
+        got = self.read_prev(forged_row + "\n\n" + self.marker(self.GOOD) + "\n")
+        self.assertEqual(json.loads(got), self.GOOD)
+        self.assertEqual(self.read_prev(forged_row + "\n"), "")  # a forged marker alone gives no baseline at all
+
+    def test_the_last_marker_line_wins(self):
+        got = self.read_prev(self.marker(self.FORGED) + "\n\n" + self.marker(self.GOOD) + "\n")
+        self.assertEqual(json.loads(got), self.GOOD)
+
+    def test_a_marker_that_is_not_a_state_array_is_refused(self):
+        for bad in ({"k": "x"}, [1, 2], [{"k": 1, "s": "hit"}], "x", [{"k": "a"}]):
+            self.assertEqual(self.read_prev(self.marker(bad) + "\n"), "", bad)
+        self.assertEqual(self.read_prev("<!-- sitewarm-receipt:v1:!!notbase64!! -->\n"), "")
+
+    def test_a_check_from_another_app_is_not_trusted(self):
+        self.assertEqual(self.read_prev(self.marker(self.GOOD) + "\n", slug="someone-else"), "")
 
 
 class ReceiptFailOnInput(unittest.TestCase):
