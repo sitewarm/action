@@ -79,13 +79,13 @@ outputs:
     description: success, neutral or failure. Local mode, from the Check; hosted mode, from the service verdict (neutral when wait is false).
     value: ${{ steps.render.outputs.conclusion || steps.hosted_conclusion.outputs.conclusion }}
   run-id:
-    description: Hosted mode only: id of the warm run. Empty in local mode.
+    description: "Hosted mode only: id of the warm run. Empty in local mode."
     value: ${{ steps.hosted.outputs.run-id }}
   hit-ratio:
-    description: Hosted mode only: fraction of observed results that are hits. Empty in local mode.
+    description: "Hosted mode only: fraction of observed results that are hits. Empty in local mode."
     value: ${{ steps.hosted.outputs.hit-ratio }}
   report-url:
-    description: Hosted mode only: API URL of the cache status report. Empty in local mode.
+    description: "Hosted mode only: API URL of the cache status report. Empty in local mode."
     value: ${{ steps.hosted.outputs.report-url }}
 
 runs:
@@ -378,8 +378,8 @@ runs:
           | ($concl) as $cc
           | {
               conclusion: $cc,
-              title: ($nhit | tostring) + "/" + (($cur | length) | tostring) + " HIT, " + ($errs | length | tostring) + " errors, "
-                     + ($nois | length | tostring) + " noindex, " + ($reg | length | tostring) + " regressions",
+              title: (($nhit | tostring) + "/" + (($cur | length) | tostring) + " HIT, " + ($errs | length | tostring) + " errors, "
+                     + ($nois | length | tostring) + " noindex, " + ($reg | length | tostring) + " regressions"),
               summary: (
                 "**" + (if $cc == "success" then "Passed" elif $cc == "failure" then "Regression found"
                          elif ($ver | length) == 0 then "Nothing could be verified" else "No regression; some URLs are not served from cache" end) + "**"
