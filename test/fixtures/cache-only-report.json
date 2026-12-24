@@ -1,0 +1,29 @@
+{
+ "results": [
+  {
+   "url": "https://example.com/",
+   "profile": "",
+   "state": "hit",
+   "http_status": 200,
+   "indexability": "indexable",
+   "pop": "AMS"
+  },
+  {
+   "url": "https://example.com/about",
+   "profile": "",
+   "state": "miss",
+   "http_status": 200,
+   "indexability": "indexable",
+   "pop": "AMS",
+   "cache_control": "no-store"
+  },
+  {
+   "url": "https://example.com/faq",
+   "profile": "",
+   "state": "bypass",
+   "http_status": 200,
+   "indexability": "indexable",
+   "pop": "AMS"
+  }
+ ]
+}

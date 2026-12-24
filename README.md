@@ -53,7 +53,7 @@ Vercel and Cloudflare create `deployment_status` events for every deploy. The ac
 | `sitemap-url` | `site-url` + `/sitemap.xml` | Used when `urls-file` is empty. |
 | `top` | `30` | How many URLs to check, 1 to 50. |
 | `environment` | `production` | Deployment environment that triggers the check. |
-| `fail-on` | empty (local uses `5xx,noindex,regression`) | What turns the Check red. Add `miss`, `client-error` or `incomplete` for a stricter Check. |
+| `fail-on` | empty (local uses `5xx,noindex`) | What turns the Check red. Unset, only real breakage is red: a 5xx or unreachable page, or a `noindex` page. Cache problems are a warning. Add `regression` (a page that was a HIT is not now), `miss`, `client-error` or `incomplete` for a stricter Check; an explicit value is honored as written. |
 | `version` | `1.0.2` | sitewarm CLI release, without the leading `v`. Only versions pinned in the action together with their SHA-256 are accepted (today: `1.0.2`). Anything that is not a semantic version fails, and a valid version that is not pinned fails with the list of pinned ones; neither makes any request. Empty means the default. A new CLI version arrives with a new release of the action. The download is verified against the pinned SHA-256 before it runs. |
 | `site-token` | empty | Optional, local mode only. A sitewarm site token (`swr_...`) from your site page. Store it as a secret. See [Deploy history](#deploy-history-optional). Setting it in hosted mode fails the step. |
 | `receipt-endpoint` | `https://sitewarm.dev/api/ingest/deploy-receipts` | Where the receipt goes when `site-token` is set. Must be `https`. |
@@ -118,8 +118,10 @@ jobs:
 ## What the Check says
 
 - **Green:** every checked page is served from cache and nothing got worse.
-- **Neutral:** nothing got worse, but some pages are not served from cache (a MISS, a bypass, a bot challenge) or nothing could be verified. Each page comes with the likely cause and a fix when the response headers show one.
-- **Red:** a regression against your previous Production deploy: a page that became an error or 5xx, a page that became `noindex`, or a page that was a HIT and no longer is.
+- **Neutral (warning):** nothing is broken, but some pages are not served from cache (a MISS, a bypass, a bot challenge, or a page that was a HIT in the previous deploy and is not now) or nothing could be verified. The step prints a `warning` annotation and the job summary says which pages and why, with the likely cause and a fix when the response headers show one. This is a warning on purpose: the Check is measured from one runner at one point of presence, so a cold cache there is not proof that the deploy broke anything.
+- **Red:** real breakage: a page that answers with a 5xx or cannot be reached, or a page that is `noindex`.
+
+To make cache problems red too, set `fail-on: 5xx,noindex,regression` (a page that was a HIT and is not now) or add `miss`. A `fail-on` you set yourself is always honored as written.
 
 The first run is the baseline and compares nothing. The comparison uses the state after the CLI's warm-up retries, so a purge during the deploy does not turn every page red.
 
@@ -172,7 +174,7 @@ To make a bad result fail the step on purpose, set `receipt-fail-on`:
 | `regression` | sitewarm reports new regressions since the previous receipt, or the receipt could not be saved, so the result is unknown |
 | `not-warm` | the same, or any checked page is not served from cache |
 
-The step fails only after the Check is published, so the Check and the summary are always there. `receipt-fail-on` needs `site-token` and local mode. Any other value fails the step before anything runs. The `fail-on` input is different: it decides what turns the Check red and never fails the step.
+The step fails only after the Check is published, so the Check and the summary are always there. `receipt-fail-on` needs `site-token` and local mode. Any other value fails the step before anything runs. The `fail-on` input is different: it decides what turns the Check red and never fails the step. `receipt-fail-on: regression` is a strict opt-in: sitewarm counts a page that stopped being a HIT as a regression, so it can fail the step on a cache change alone. Leave it at `never` if you only want real breakage to be red.
 
 ## Limits
 

@@ -24,7 +24,7 @@ def run_script(script: str, env: dict, path_prefix: str = "") -> subprocess.Comp
     return subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=full)
 
 
-def render(report: str, prev: str | None, fail_on: str = "5xx,noindex,regression") -> dict:
+def render(report: str, prev: str | None, fail_on: str = "5xx,noindex,regression", with_stdout: bool = False) -> dict:
     """Runs the 'Build the verdict' step on a fixture and returns the files it writes."""
     tmp = pathlib.Path(tempfile.mkdtemp())
     if prev:
@@ -34,7 +34,10 @@ def render(report: str, prev: str | None, fail_on: str = "5xx,noindex,regression
            "SITE_URL": "https://example.com", "SHA": "0123456789abcdef0123456789abcdef01234567", "OUT": str(out)}
     r = run_script(step_script(ACTION, "Build the verdict"), env)
     assert r.returncode == 0, r.stderr
-    return {n: (out / n).read_text() for n in ("summary.md", "title.txt", "conclusion.txt")}
+    files = {n: (out / n).read_text() for n in ("summary.md", "title.txt", "conclusion.txt")}
+    if with_stdout:
+        files["stdout"] = r.stdout
+    return files
 
 
 class BenignOutputIsUnchanged(unittest.TestCase):
@@ -79,6 +82,41 @@ class SummaryEscaping(unittest.TestCase):
     def test_the_verdict_is_still_computed(self):
         self.assertEqual(self.out["conclusion.txt"].strip(), "failure")  # HIT -> miss is a regression, and a noindex page
         self.assertIn("1 regressions", self.out["title.txt"])
+
+
+class CacheProblemsAreWarningsByDefault(unittest.TestCase):
+    """Owner decision 2026-12-24: red only for real breakage; MISS, BYPASS and HIT-to-not-HIT are a warning (neutral)."""
+
+    def test_default_a_cache_regression_is_neutral_with_a_warning_annotation(self):
+        out = render("cache-only-report.json", "cache-only-prev.json", fail_on="", with_stdout=True)
+        self.assertEqual(out["conclusion.txt"].strip(), "neutral")
+        self.assertIn("Warning, not a failure: 2 pages are no longer served from cache", out["summary.md"])
+        self.assertIn("HIT to miss (warning)", out["summary.md"])
+        self.assertIn("Add `regression` or `miss` to `fail-on`", out["summary.md"])
+        self.assertIn("::warning title=sitewarm::2 page(s) that were served from cache in the previous deploy are not now.", out["stdout"])
+
+    def test_default_without_a_previous_receipt_a_miss_is_neutral_with_a_warning(self):
+        out = render("cache-only-report.json", None, fail_on="", with_stdout=True)
+        self.assertEqual(out["conclusion.txt"].strip(), "neutral")
+        self.assertIn("::warning title=sitewarm::2 page(s) are not served from cache.", out["stdout"])
+
+    def test_explicit_regression_keeps_the_strict_verdict(self):
+        out = render("cache-only-report.json", "cache-only-prev.json", fail_on="5xx,noindex,regression", with_stdout=True)
+        self.assertEqual(out["conclusion.txt"].strip(), "failure")
+        self.assertNotIn("::warning", out["stdout"])
+        self.assertNotIn("(warning)", out["summary.md"])
+
+    def test_explicit_miss_makes_a_miss_red(self):
+        self.assertEqual(render("cache-only-report.json", None, fail_on="5xx,noindex,miss")["conclusion.txt"].strip(), "failure")
+
+    def test_breakage_is_red_by_default_and_has_no_cache_warning(self):
+        out = render("breakage-report.json", "cache-only-prev.json", fail_on="", with_stdout=True)
+        self.assertEqual(out["conclusion.txt"].strip(), "failure")
+        self.assertNotIn("::warning", out["stdout"])
+
+    def test_all_hit_is_green_and_silent(self):
+        out = render("benign-report.json", None, fail_on="none", with_stdout=True)  # not a state name: nothing fails, nothing is a cache warning here
+        self.assertNotIn("page(s) that were served from cache", out["stdout"])
 
 
 DOWNLOAD = "Download and verify the sitewarm CLI"

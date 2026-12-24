@@ -30,7 +30,7 @@ inputs:
     required: false
     default: production
   fail-on:
-    description: "Comma list that turns the job or Check red. Unset, local mode uses 5xx,noindex,regression (add miss to make a MISS red) and hosted mode sends nothing, so the service default applies. Hosted mode takes cache states and noindex, or none."
+    description: "Comma list that turns the Check red. Unset, local mode uses 5xx,noindex: red only for a 5xx or an unreachable page, or a page that is noindex. A MISS, a bypass or a page that stopped being a HIT is a warning (neutral), because it is measured from one runner in one place. Add regression (a page that was a HIT is not now) or miss for a strict Check; an explicit value is honored as written. Hosted mode sends nothing when unset, so the service default applies; it takes cache states and noindex, or none."
     required: false
     default: ''
   version:
@@ -296,7 +296,7 @@ runs:
         # Outputs in $OUT: summary.md, title.txt, conclusion.txt (success|failure|neutral), state.json.
         set -euo pipefail
 
-        : "${REPORT:?}" "${FAIL_ON:=5xx,noindex,regression}" "${SITE_URL:=}" "${SHA:=}" "${OUT:?}"
+        : "${REPORT:?}" "${FAIL_ON:=5xx,noindex}" "${SITE_URL:=}" "${SHA:=}" "${OUT:?}"
         PREV="${PREV:-}"
         mkdir -p "$OUT"
 
@@ -361,6 +361,7 @@ runs:
                   else empty end)) as $rec
           | ($failOn | split(",") | map(gsub("^\\s+|\\s+$"; ""))) as $fo
           | ($fo | index("5xx") != null) as $f5 | ($fo | index("noindex") != null) as $fn | ($fo | index("regression") != null) as $fr
+          | ($reg | map(select(.kind | startswith("HIT to")))) as $regc
           | ($fo | index("miss") != null) as $fm | ($fo | index("client-error") != null) as $fc | ($fo | index("incomplete") != null) as $fi
           | ($cur | map(select(.s == "miss")) | length) as $nmiss
           | ($cur | map(select(.s == "client-error")) | length) as $ncl
@@ -382,7 +383,9 @@ runs:
                      + ($nois | length | tostring) + " noindex, " + ($reg | length | tostring) + " regressions",
               summary: (
                 "**" + (if $cc == "success" then "Passed" elif $cc == "failure" then "Regression found"
-                         elif ($ver | length) == 0 then "Nothing could be verified" else "No regression; some URLs are not served from cache" end) + "**"
+                         elif ($ver | length) == 0 then "Nothing could be verified"
+                         elif ($regc | length) > 0 then "Warning, not a failure: " + ($regc | length | tostring) + (if ($regc | length) == 1 then " page is" else " pages are" end) + " no longer served from cache"
+                         else "No regression; some URLs are not served from cache" end) + "**"
                 + (if $cc == "neutral" and ($ver | length) == 0 then " (the list, robots.txt or the run prevented any verification; this is not a regression)" else "" end)
                 + "\n\nMeasured from the GitHub Actions runner (" + $popcopy + "). Only that PoP was checked; other PoPs were not."
                 + (if $site != "" then "\nSite: " + ($site | esc) else "" end) + (if $sha != "" then "\nCommit: `" + $sha[0:12] + "`" else "" end)
@@ -395,20 +398,29 @@ runs:
                 + (if ($havePrev | not) then "First run for this environment: this is the baseline, nothing to compare."
                    elif ($reg | length) == 0 and ($rec | length) == 0 then "No change in HIT, errors or noindex."
                    else
-                     (if ($reg | length) > 0 then "**Regressions**\n" + ($reg | map("- `" + (lbl | code) + "`: " + (.kind | esc)) | join("\n")) + "\n" else "" end)
+                     (if ($reg | length) > 0 then "**Regressions**\n" + ($reg | map("- `" + (lbl | code) + "`: " + (.kind | esc) + (if ($fr | not) and (.kind | startswith("HIT to")) then " (warning)" else "" end)) | join("\n")) + "\n" else "" end)
                      + (if ($rec | length) > 0 then "\n**Recovered**\n" + ($rec | map("- `" + (lbl | code) + "`") | join("\n")) + "\n" else "" end)
                    end)
                 + (if $np == 0 then "" else
                     "\n\n### URLs to look at\n\n| URL | State | Status | Cause | Fix |\n|---|---|---|---|---|\n"
                     + ($shown | map("| `" + (lbl | tcode) + "` | " + (.s | esc) + " | " + (.h | esc) + " | " + (cause.c | esc) + " | " + (cause.f | esc) + " |") | join("\n"))
                     + (if $np > 50 then "\n\nand " + (($np - 50) | tostring) + " more." else "" end) end)
-                + "\n\nThe verdict follows `fail-on: " + ($failOn | code) + "`. MISS alone never turns the Check red (it shows as neutral) unless `miss` is in that list."
-              )
+                + (if $fr then "\n\nThe verdict follows `fail-on: " + ($failOn | code) + "`. MISS alone never turns the Check red (it shows as neutral) unless `miss` is in that list."
+                   else "\n\nThe verdict follows `fail-on: " + ($failOn | code) + "`. The Check is red only for a 5xx, a noindex page or a page that cannot be reached. A MISS, a bypass or a page that stopped being a HIT is a warning and shows as neutral: it is measured from one runner in one place, so it can be a cold PoP and not a broken deploy. Add `regression` or `miss` to `fail-on` to make it red."
+                   end)
+              ),
+              warn: {cache: ($regc | length), notwarm: ($ver | map(select(.s != "hit" and (err | not) and (noidx | not))) | length)}
             }' "$OUT/state.json" > "$OUT/result.json"
 
         jq -r .conclusion "$OUT/result.json" > "$OUT/conclusion.txt"
         jq -r .title "$OUT/result.json" > "$OUT/title.txt"
         jq -r .summary "$OUT/result.json" > "$OUT/summary.md"
+        # A cache problem is a warning annotation, never a failure: it is measured from one runner in one place.
+        if [ "$(cat "$OUT/conclusion.txt")" != "failure" ]; then
+          wc="$(jq -r .warn.cache "$OUT/result.json")"; wn="$(jq -r .warn.notwarm "$OUT/result.json")"
+          if [ "$wc" != "0" ]; then echo "::warning title=sitewarm::$wc page(s) that were served from cache in the previous deploy are not now. This is a warning, not a failure (one runner, one PoP). See the Check summary."
+          elif [ "$wn" != "0" ]; then echo "::warning title=sitewarm::$wn page(s) are not served from cache. This is a warning, not a failure (one runner, one PoP). See the Check summary."; fi
+        fi
         SITEWARM_RENDER_EOF
         bash "$RUNNER_TEMP/render.sh"
         echo "conclusion=$(cat "$OUT/conclusion.txt")" >> "$GITHUB_OUTPUT"

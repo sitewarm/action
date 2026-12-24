@@ -116,9 +116,14 @@ class StepsAreGatedByMode(unittest.TestCase):
 
 
 class LocalModeVerdictIsUnchanged(unittest.TestCase):
-    def test_fail_on_unset_gives_the_v1_0_1_verdict(self):
+    def test_explicit_v1_0_1_fail_on_still_gives_the_v1_0_1_verdict(self):
         golden = json.loads((FIX / "benign.golden.json").read_text())
-        self.assertEqual(render("benign-report.json", "benign-prev.json", fail_on=""), golden)  # the v1.0.1 default, now applied in the script
+        self.assertEqual(render("benign-report.json", "benign-prev.json", fail_on="5xx,noindex,regression"), golden)  # an explicit value is honored byte for byte
+
+    def test_fail_on_unset_still_fails_on_a_5xx_or_a_noindex_page(self):
+        got = render("benign-report.json", "benign-prev.json", fail_on="")
+        self.assertEqual(got["conclusion.txt"].strip(), "failure")
+        self.assertIn("The Check is red only for a 5xx, a noindex page", got["summary.md"])
 
 
 class ValidateInputs(unittest.TestCase):
