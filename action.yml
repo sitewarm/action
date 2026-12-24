@@ -378,8 +378,8 @@ runs:
           | ($concl) as $cc
           | {
               conclusion: $cc,
-              title: ($nhit | tostring) + "/" + (($cur | length) | tostring) + " HIT, " + ($errs | length | tostring) + " errors, "
-                     + ($nois | length | tostring) + " noindex, " + ($reg | length | tostring) + " regressions",
+              title: (($nhit | tostring) + "/" + (($cur | length) | tostring) + " HIT, " + ($errs | length | tostring) + " errors, "
+                     + ($nois | length | tostring) + " noindex, " + ($reg | length | tostring) + " regressions"),
               summary: (
                 "**" + (if $cc == "success" then "Passed" elif $cc == "failure" then "Regression found"
                          elif ($ver | length) == 0 then "Nothing could be verified" else "No regression; some URLs are not served from cache" end) + "**"
