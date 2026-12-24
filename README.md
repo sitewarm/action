@@ -53,7 +53,7 @@ Vercel and Cloudflare create `deployment_status` events for every deploy. The ac
 | `sitemap-url` | `site-url` + `/sitemap.xml` | Used when `urls-file` is empty. |
 | `top` | `30` | How many URLs to check, 1 to 50. |
 | `environment` | `production` | Deployment environment that triggers the check. |
-| `fail-on` | empty (local uses `5xx,noindex`) | What turns the Check red. Unset, only real breakage is red: a 5xx or unreachable page, or a `noindex` page. Cache problems are a warning. Add `regression` (a page that was a HIT is not now), `miss`, `client-error` or `incomplete` for a stricter Check; an explicit value is honored as written. |
+| `fail-on` | empty (local uses `5xx,noindex,client-error`) | What turns the Check red. Unset, only real breakage is red: a 5xx or unreachable page, a page that answers with a 4xx (such as a 404 in your sitemap), or a `noindex` page. Cache problems and redirect errors are not red. Add `regression` (a page that was a HIT is not now), `miss` or `incomplete` for a stricter Check; an explicit value is honored as written. |
 | `version` | `1.0.2` | sitewarm CLI release, without the leading `v`. Only versions pinned in the action together with their SHA-256 are accepted (today: `1.0.2`). Anything that is not a semantic version fails, and a valid version that is not pinned fails with the list of pinned ones; neither makes any request. Empty means the default. A new CLI version arrives with a new release of the action. The download is verified against the pinned SHA-256 before it runs. |
 | `site-token` | empty | Optional, local mode only. A sitewarm site token (`swr_...`) from your site page. Store it as a secret. See [Deploy history](#deploy-history-optional). Setting it in hosted mode fails the step. |
 | `receipt-endpoint` | `https://sitewarm.dev/api/ingest/deploy-receipts` | Where the receipt goes when `site-token` is set. Must be `https`. |
@@ -119,9 +119,9 @@ jobs:
 
 - **Green:** every checked page is served from cache and nothing got worse.
 - **Neutral (warning):** nothing is broken, but some pages are not served from cache (a MISS, a bypass, a bot challenge, or a page that was a HIT in the previous deploy and is not now) or nothing could be verified. The step prints a `warning` annotation and the job summary says which pages and why, with the likely cause and a fix when the response headers show one. This is a warning on purpose: the Check is measured from one runner at one point of presence, so a cold cache there is not proof that the deploy broke anything.
-- **Red:** real breakage: a page that answers with a 5xx or cannot be reached, or a page that is `noindex`.
+- **Red:** real breakage: a page that answers with a 5xx or cannot be reached, a page that answers with a 4xx (a 404 for a URL in your sitemap is a broken page, as in the sitewarm engine), or a page that is `noindex`.
 
-To make cache problems red too, set `fail-on: 5xx,noindex,regression` (a page that was a HIT and is not now) or add `miss`. A `fail-on` you set yourself is always honored as written.
+To make cache problems red too, set `fail-on: 5xx,noindex,client-error,regression` (a page that was a HIT and is not now) or add `miss`. A `fail-on` you set yourself is always honored as written, so `fail-on: 5xx,noindex` makes a 4xx page a warning again.
 
 The first run is the baseline and compares nothing. The comparison uses the state after the CLI's warm-up retries, so a purge during the deploy does not turn every page red.
 
