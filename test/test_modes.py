@@ -18,7 +18,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parent
 sys.path.insert(0, str(HERE))
 from extract_step import step_script  # noqa: E402
-from test_action import render  # noqa: E402
+from test_action import render, without_evidence  # noqa: E402
 
 ACTION = str(ROOT / "action.yml")
 FIX = HERE / "fixtures"
@@ -118,7 +118,7 @@ class StepsAreGatedByMode(unittest.TestCase):
 class LocalModeVerdictIsUnchanged(unittest.TestCase):
     def test_explicit_v1_0_1_fail_on_still_gives_the_v1_0_1_verdict(self):
         golden = json.loads((FIX / "benign.golden.json").read_text())
-        self.assertEqual(render("benign-report.json", "benign-prev.json", fail_on="5xx,noindex,regression"), golden)  # an explicit value is honored byte for byte
+        self.assertEqual(without_evidence(render("benign-report.json", "benign-prev.json", fail_on="5xx,noindex,regression")), golden)  # an explicit value is honored byte for byte (the evidence section is new in v1.3.0)
 
     def test_fail_on_unset_still_fails_on_a_5xx_or_a_noindex_page(self):
         got = render("benign-report.json", "benign-prev.json", fail_on="")

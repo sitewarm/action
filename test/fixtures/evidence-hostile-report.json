@@ -1,0 +1,45 @@
+{
+ "tool": "sitewarm",
+ "version": "1.0.2",
+ "results": [
+  {
+   "url": "https://example.com/h",
+   "profile": "",
+   "state": "miss",
+   "http_status": 200,
+   "indexability": "noindex",
+   "set_cookie": true,
+   "attempts": 2,
+   "initial_state": "miss",
+   "cdn": "evil`cdn | x",
+   "cache_status_raw": "MISS `x` <b>y</b> [a](http://evil.test) @everyone",
+   "pop": "<script>alert(1)</script>",
+   "age": "0",
+   "cache_control": "private, token=abc123XYZ, max-age=0",
+   "vary": "Cookie, X-Api-Key: k_live_999",
+   "set_cookie_value": "sess=SUPERSECRET123",
+   "authorization": "Bearer eyJhbGciOiJIUzI1NiJ9.SECRETJWT",
+   "x_api_key": "k_live_999",
+   "headers": {
+    "Set-Cookie": "sess=SUPERSECRET123",
+    "Authorization": "Bearer TOPSECRET",
+    "X-Auth-Token": "tok_777"
+   },
+   "other_cdns": [
+    {
+     "cdn": "akamai",
+     "state": "miss",
+     "raw": "TCP_MISS from a1 password=hunter2"
+    }
+   ],
+   "redirects": [
+    {
+     "url": "https://example.com/h?token=qwerty",
+     "status": 302
+    }
+   ],
+   "final_url": "https://example.com/h2?api_key=zzz999",
+   "indexability_detail": "X-Robots-Tag: noindex, secret=abc"
+  }
+ ]
+}

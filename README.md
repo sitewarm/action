@@ -125,6 +125,22 @@ To make cache problems red too, set `fail-on: 5xx,noindex,client-error,regressio
 
 The first run is the baseline and compares nothing. The comparison uses the state after the CLI's warm-up retries, so a purge during the deploy does not turn every page red.
 
+## Evidence in the Check
+
+Before you believe a red or a warning, the Check summary and the job summary show what the runner saw for the URLs behind it: red ones first, then warnings, at most 10 (the rest are counted). Pages the run never requested (`robots.txt`, an incomplete run) have nothing to show and are not listed.
+
+For each URL, under "Evidence from the runner":
+
+- the PoP the runner reached, the HTTP status and the CDN;
+- the cache headers as the runner saw them: the CDN's cache status under its own header name (`cf-cache-status`, `x-cache`, `x-vercel-cache`), `age`, `cache-control`, `vary`, and `x-robots-tag` when it is what makes the page `noindex`; a `Set-Cookie` header is reported only as present;
+- the redirect chain, when there is one;
+- the request sequence the CLI recorded: first state, last state and the number of requests, for example `MISS` -> `HIT` over 2 requests (HIT on request 2 of 2), or `ERROR` on the first and on the last of 4 requests. A page that was not a HIT on the first request and was a HIT after the CLI repeated it is listed separately, so a one-off MISS is easy to tell from a MISS that stays;
+- the state of the same URL in the previous Production deploy, when there is a previous receipt.
+
+Privacy: this is shown only in the Check and the job summary, in your repository. Nothing new is sent to sitewarm: the receipt payload is exactly what "What is sent" lists, and a test compares it with the payload of v1.2.0. A header whose name suggests a credential (`set-cookie`, `authorization`, anything with token, key, secret, password or session in its name) is never printed, and a value that looks like a token, key, secret, password or bearer credential is replaced with `[redacted]`.
+
+What it cannot show, because the pinned CLI (1.0.2) does not report it: the status and headers of the requests between the first and the last, the `Location` value of a redirect (the chain is shown), and `X-Robots-Tag` unless it makes the page `noindex`. These are shown as absent and never guessed. It is still one runner at one PoP: the evidence tells you what that runner saw, not what other PoPs serve. See `docs/specs/evidence-in-the-check.md`.
+
 ## Deploy history (optional)
 
 Set `site-token` to also send the result of each deploy to sitewarm. sitewarm keeps the history, compares the deploy with the previous one, and the action shows the answer in the Check and in the job summary. Give the job `checks: write`:
@@ -147,7 +163,7 @@ jobs:
 
 The token is a site token (`swr_...`) from your site page. Store it as a secret. The action masks it in the logs, never prints it, keeps it off command lines, and sends it only to `receipt-endpoint` over HTTPS. Redirects are not followed.
 
-What is sent: the repository name, commit SHA and ref, the run id, the environment, the CLI version, the runner's PoP, and for each checked URL and profile its URL, HTTP status, cache state, indexability, canonical URL, TTFB and whether it was warmed. No header values, cookies or page bodies are sent.
+What is sent: the repository name, commit SHA and ref, the run id, the environment, the CLI version, the runner's PoP, and for each checked URL and profile its URL, HTTP status, cache state, indexability, canonical URL, TTFB and whether it was warmed. No header values, cookies or page bodies are sent (the header evidence in the Check stays on the runner, see [Evidence in the Check](#evidence-in-the-check)).
 
 What you get back, under "Deploy history" in the Check and the job summary:
 

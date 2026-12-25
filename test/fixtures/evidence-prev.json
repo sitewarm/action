@@ -1,0 +1,30 @@
+[
+ {
+  "k": "https://example.com/about|",
+  "u": "https://example.com/about",
+  "pf": "",
+  "s": "hit",
+  "h": 200,
+  "i": "indexable",
+  "d": null,
+  "p": "AMS",
+  "cc": null,
+  "v": null,
+  "sc": false,
+  "det": null
+ },
+ {
+  "k": "https://example.com/shop|",
+  "u": "https://example.com/shop",
+  "pf": "",
+  "s": "hit",
+  "h": 200,
+  "i": "indexable",
+  "d": null,
+  "p": "fra1",
+  "cc": null,
+  "v": null,
+  "sc": false,
+  "det": null
+ }
+]
