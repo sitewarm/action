@@ -12,7 +12,7 @@ Owner decision 2026-12-24. Reason: the synthetic ICP panel's first objection is 
 
 ## Design
 
-1. New local default `fail-on` = `5xx,noindex,client-error`. Red only for a 5xx or unreachable page (state `error`), a page that answers with a 4xx (state `client-error`), or a page that is `noindex`. Owner decision 2026-12-24: a sitemap page returning 404 stays red, matching the engine (sitemap_warmup `feat/red-only-breakage`, default `client-error,error,incomplete,noindex`). Cache stays a warning and `redirect-error` stays out of the default. `incomplete` (run cut short) is red in the engine but not here; the Action does not set it by default, see Open points. These already cover the "became an error" and "became noindex" regressions, so nothing real is lost.
+1. New local default `fail-on` = `5xx,noindex,client-error`. Red only for a 5xx or unreachable page (state `error`), a page that answers with a 4xx (state `client-error`), or a page that is `noindex`. Owner decision 2026-12-24: a sitemap page returning 404 stays red, matching the engine (sitemap_warmup `feat/red-only-breakage`, default `client-error,error,incomplete,noindex`). Cache stays a warning and `redirect-error` stays out of the default. `incomplete` (run cut short) is red in the engine but a warning here (owner decision 2026-12-24, see Incomplete runs). These already cover the "became an error" and "became noindex" regressions, so nothing real is lost.
 2. Cache problems (MISS, bypass, HIT to not-HIT) give `neutral`, plus:
    - one `::warning title=sitewarm::` annotation (a HIT-to-not-HIT count, else a not-served-from-cache count);
    - the job summary and Check text: heading "Warning, not a failure: N pages are no longer served from cache", each such regression marked "(warning)", and a footer that says why and how to be strict.
@@ -24,10 +24,15 @@ Owner decision 2026-12-24. Reason: the synthetic ICP panel's first objection is 
 
 Changing the default is a behavior change: release as v1.2.0 and move `v1` (v1.1.1 is the YAML hotfix alone). Anyone who relied on the old red-on-cache default must set `fail-on: 5xx,noindex,client-error,regression`; anyone who wants a 404 to stay a warning must set `fail-on: 5xx,noindex`.
 
-## Open points
+## Incomplete runs
 
-- `incomplete`: the engine fails by default when a run is cut short. In the Action, a page the CLI reports as `incomplete` is shown as "Not checked" and the Check is neutral unless `fail-on` contains `incomplete`. Not changed here; owner to decide.
+Owner decision 2026-12-24: when a run is `incomplete` (it ended before every URL was checked), the Check is a warning, not a failure. Only real red-only breakage fails.
+
+- Default (`fail-on` unset) and any explicit list without `incomplete`: a page the CLI reports as `incomplete` never turns the Check red. The conclusion is `neutral`, even when every checked page is a HIT (a partial run is never `success`).
+- The summary heading is "Warning, not a failure: the run ended before N URLs were checked", with an "Incomplete run (warning)" note and one `::warning title=sitewarm::` annotation (it takes precedence over the cache annotations). Real breakage (5xx, 4xx, noindex) still fails and wins.
+- `fail-on` containing `incomplete` is honored as written: the Check is red and the note says so; no warning annotation.
+- The engine default (`client-error,error,incomplete,noindex`) is unchanged and is decided there; this only concerns the local-mode Action.
 
 ## Tests
 
-`CacheProblemsAreWarningsByDefault` in `test/test_action.py`; the explicit-value golden, the 404 default (`client-error-*` fixtures) and the fixture hash of the changed step in `test/test_modes.py`.
+`CacheProblemsAreWarningsByDefault` in `test/test_action.py`; the explicit-value golden, the 404 default (`client-error-*` fixtures) and the fixture hash of the changed step in `test/test_modes.py`; `IncompleteRunIsAWarning` (fixture `incomplete-report.json`) for the incomplete rule.

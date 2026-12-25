@@ -119,6 +119,32 @@ class CacheProblemsAreWarningsByDefault(unittest.TestCase):
         self.assertNotIn("page(s) that were served from cache", out["stdout"])
 
 
+class IncompleteRunIsAWarning(unittest.TestCase):
+    """Owner decision 2026-12-24: a run that did not check every URL is a warning (neutral), not a failure."""
+
+    def test_default_all_hit_but_incomplete_is_neutral_not_green_with_a_warning(self):
+        out = render("incomplete-report.json", None, fail_on="", with_stdout=True)
+        self.assertEqual(out["conclusion.txt"].strip(), "neutral")
+        self.assertIn("Warning, not a failure: the run ended before 1 URL was checked", out["summary.md"])
+        self.assertIn("**Incomplete run (warning):** 1 URL(s)", out["summary.md"])
+        self.assertIn("Add `incomplete` to `fail-on` to make it red.", out["summary.md"])
+        self.assertIn("::warning title=sitewarm::The run ended before 1 URL(s) were checked. This is a warning, not a failure", out["stdout"])
+
+    def test_the_old_strict_default_list_also_stays_neutral(self):
+        self.assertEqual(render("incomplete-report.json", None, fail_on="5xx,noindex,client-error")["conclusion.txt"].strip(), "neutral")
+
+    def test_explicit_incomplete_makes_it_red_without_the_warning(self):
+        out = render("incomplete-report.json", None, fail_on="5xx,noindex,incomplete", with_stdout=True)
+        self.assertEqual(out["conclusion.txt"].strip(), "failure")
+        self.assertIn("`incomplete` is in `fail-on`, so this turns the Check red.", out["summary.md"])
+        self.assertNotIn("::warning", out["stdout"])
+
+    def test_real_breakage_still_wins_over_an_incomplete_note(self):
+        out = render("breakage-report.json", "cache-only-prev.json", fail_on="", with_stdout=True)
+        self.assertEqual(out["conclusion.txt"].strip(), "failure")
+        self.assertNotIn("Incomplete run", out["summary.md"])
+
+
 DOWNLOAD = "Download and verify the sitewarm CLI"
 PIN_AMD64 = "8daad022e9eed93e435d843f0a9a984c6b70bd00615518571a48c308e5e70abc"
 PIN_ARM64 = "a2f5beaec3b6700fd53496b227115c23e7859b003aea1b80e561e03ce803a2fa"

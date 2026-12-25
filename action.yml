@@ -369,7 +369,7 @@ runs:
           | ([($f5 and ($errs | length) > 0), ($fn and ($nois | length) > 0), ($fr and ($reg | length) > 0),
               ($fm and $nmiss > 0), ($fc and $ncl > 0), ($fi and $ninc > 0)] | any) as $fail
           | (if ($ver | length) == 0 then "neutral" elif $fail then "failure"
-             elif ($ver | all(.s == "hit")) then "success" else "neutral" end) as $concl
+             elif ($ver | all(.s == "hit")) and $ninc == 0 then "success" else "neutral" end) as $concl
           | ($cur | map(select(.s == "hit")) | length) as $nhit
           | ($cur | map(.p) | map(select(. != null)) | unique | join(", ")) as $pops
           | (if $pops == "" then "PoP not reported by the CDN" else "PoP " + ($pops | esc) end) as $popcopy
@@ -384,6 +384,7 @@ runs:
               summary: (
                 "**" + (if $cc == "success" then "Passed" elif $cc == "failure" then "Regression found"
                          elif ($ver | length) == 0 then "Nothing could be verified"
+                         elif $ninc > 0 then "Warning, not a failure: the run ended before " + ($ninc | tostring) + (if $ninc == 1 then " URL was" else " URLs were" end) + " checked"
                          elif ($regc | length) > 0 then "Warning, not a failure: " + ($regc | length | tostring) + (if ($regc | length) == 1 then " page is" else " pages are" end) + " no longer served from cache"
                          else "No regression; some URLs are not served from cache" end) + "**"
                 + (if $cc == "neutral" and ($ver | length) == 0 then " (the list, robots.txt or the run prevented any verification; this is not a regression)" else "" end)
@@ -405,11 +406,13 @@ runs:
                     "\n\n### URLs to look at\n\n| URL | State | Status | Cause | Fix |\n|---|---|---|---|---|\n"
                     + ($shown | map("| `" + (lbl | tcode) + "` | " + (.s | esc) + " | " + (.h | esc) + " | " + (cause.c | esc) + " | " + (cause.f | esc) + " |") | join("\n"))
                     + (if $np > 50 then "\n\nand " + (($np - 50) | tostring) + " more." else "" end) end)
+                + (if $ninc == 0 then "" elif $fi then "\n\n**Incomplete run:** " + ($ninc | tostring) + " URL(s) were not checked because the run ended early. `incomplete` is in `fail-on`, so this turns the Check red."
+                   else "\n\n**Incomplete run (warning):** " + ($ninc | tostring) + " URL(s) were not checked because the run ended early (timeout or cancelled), so the result covers only part of the list. This is a warning, not a failure; re-run the workflow to check them. Add `incomplete` to `fail-on` to make it red." end)
                 + (if $fr then "\n\nThe verdict follows `fail-on: " + ($failOn | code) + "`. MISS alone never turns the Check red (it shows as neutral) unless `miss` is in that list."
                    else "\n\nThe verdict follows `fail-on: " + ($failOn | code) + "`. The Check is red only for a 5xx, " + (if $fc then "a page that answers with a 4xx (such as a 404), " else "" end) + "a noindex page or a page that cannot be reached. A MISS, a bypass or a page that stopped being a HIT is a warning and shows as neutral: it is measured from one runner in one place, so it can be a cold PoP and not a broken deploy. Add `regression` or `miss` to `fail-on` to make it red."
                    end)
               ),
-              warn: {cache: ($regc | length), notwarm: ($ver | map(select(.s != "hit" and (err | not) and (noidx | not))) | length)}
+              warn: {incomplete: $ninc, cache: ($regc | length), notwarm: ($ver | map(select(.s != "hit" and (err | not) and (noidx | not))) | length)}
             }' "$OUT/state.json" > "$OUT/result.json"
 
         jq -r .conclusion "$OUT/result.json" > "$OUT/conclusion.txt"
@@ -417,8 +420,9 @@ runs:
         jq -r .summary "$OUT/result.json" > "$OUT/summary.md"
         # A cache problem is a warning annotation, never a failure: it is measured from one runner in one place.
         if [ "$(cat "$OUT/conclusion.txt")" != "failure" ]; then
-          wc="$(jq -r .warn.cache "$OUT/result.json")"; wn="$(jq -r .warn.notwarm "$OUT/result.json")"
-          if [ "$wc" != "0" ]; then echo "::warning title=sitewarm::$wc page(s) that were served from cache in the previous deploy are not now. This is a warning, not a failure (one runner, one PoP). See the Check summary."
+          wc="$(jq -r .warn.cache "$OUT/result.json")"; wn="$(jq -r .warn.notwarm "$OUT/result.json")"; wi="$(jq -r .warn.incomplete "$OUT/result.json")"
+          if [ "$wi" != "0" ]; then echo "::warning title=sitewarm::The run ended before $wi URL(s) were checked. This is a warning, not a failure; re-run the workflow to check them. See the Check summary."
+          elif [ "$wc" != "0" ]; then echo "::warning title=sitewarm::$wc page(s) that were served from cache in the previous deploy are not now. This is a warning, not a failure (one runner, one PoP). See the Check summary."
           elif [ "$wn" != "0" ]; then echo "::warning title=sitewarm::$wn page(s) are not served from cache. This is a warning, not a failure (one runner, one PoP). See the Check summary."; fi
         fi
         SITEWARM_RENDER_EOF
