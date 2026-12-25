@@ -1,0 +1,18 @@
+[
+ {
+  "k": "https://example.com/|",
+  "u": "https://example.com/",
+  "pf": "",
+  "s": "hit",
+  "h": 200,
+  "i": "indexable"
+ },
+ {
+  "k": "https://example.com/gone|",
+  "u": "https://example.com/gone",
+  "pf": "",
+  "s": "hit",
+  "h": 200,
+  "i": "indexable"
+ }
+]

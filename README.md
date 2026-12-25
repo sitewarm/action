@@ -53,7 +53,7 @@ Vercel and Cloudflare create `deployment_status` events for every deploy. The ac
 | `sitemap-url` | `site-url` + `/sitemap.xml` | Used when `urls-file` is empty. |
 | `top` | `30` | How many URLs to check, 1 to 50. |
 | `environment` | `production` | Deployment environment that triggers the check. |
-| `fail-on` | empty (local uses `5xx,noindex,regression`) | What turns the Check red. Add `miss`, `client-error` or `incomplete` for a stricter Check. |
+| `fail-on` | empty (local uses `5xx,noindex,client-error`) | What turns the Check red. Unset, only real breakage is red: a 5xx or unreachable page, a page that answers with a 4xx (such as a 404 in your sitemap), or a `noindex` page. Cache problems and redirect errors are not red. Add `regression` (a page that was a HIT is not now), `miss` or `incomplete` for a stricter Check; an explicit value is honored as written. |
 | `version` | `1.0.2` | sitewarm CLI release, without the leading `v`. Only versions pinned in the action together with their SHA-256 are accepted (today: `1.0.2`). Anything that is not a semantic version fails, and a valid version that is not pinned fails with the list of pinned ones; neither makes any request. Empty means the default. A new CLI version arrives with a new release of the action. The download is verified against the pinned SHA-256 before it runs. |
 | `site-token` | empty | Optional, local mode only. A sitewarm site token (`swr_...`) from your site page. Store it as a secret. See [Deploy history](#deploy-history-optional). Setting it in hosted mode fails the step. |
 | `receipt-endpoint` | `https://sitewarm.dev/api/ingest/deploy-receipts` | Where the receipt goes when `site-token` is set. Must be `https`. |
@@ -118,10 +118,28 @@ jobs:
 ## What the Check says
 
 - **Green:** every checked page is served from cache and nothing got worse.
-- **Neutral:** nothing got worse, but some pages are not served from cache (a MISS, a bypass, a bot challenge) or nothing could be verified. Each page comes with the likely cause and a fix when the response headers show one.
-- **Red:** a regression against your previous Production deploy: a page that became an error or 5xx, a page that became `noindex`, or a page that was a HIT and no longer is.
+- **Neutral (warning):** nothing is broken, but some pages are not served from cache (a MISS, a bypass, a bot challenge, or a page that was a HIT in the previous deploy and is not now) or nothing could be verified. The step prints a `warning` annotation and the job summary says which pages and why, with the likely cause and a fix when the response headers show one. This is a warning on purpose: the Check is measured from one runner at one point of presence, so a cold cache there is not proof that the deploy broke anything.
+- **Red:** real breakage: a page that answers with a 5xx or cannot be reached, a page that answers with a 4xx (a 404 for a URL in your sitemap is a broken page, as in the sitewarm engine), or a page that is `noindex`.
+
+To make cache problems red too, set `fail-on: 5xx,noindex,client-error,regression` (a page that was a HIT and is not now) or add `miss`. A `fail-on` you set yourself is always honored as written, so `fail-on: 5xx,noindex` makes a 4xx page a warning again.
 
 The first run is the baseline and compares nothing. The comparison uses the state after the CLI's warm-up retries, so a purge during the deploy does not turn every page red.
+
+## Evidence in the Check
+
+Before you believe a red or a warning, the Check summary and the job summary show what the runner saw for the URLs behind it: red ones first, then warnings, at most 10 (the rest are counted). Pages the run never requested (`robots.txt`, an incomplete run) have nothing to show and are not listed.
+
+For each URL, under "Evidence from the runner":
+
+- the PoP the runner reached, the HTTP status and the CDN;
+- the cache headers as the runner saw them: the CDN's cache status under its own header name (`cf-cache-status`, `x-cache`, `x-vercel-cache`), `age`, `cache-control`, `vary`, and `x-robots-tag` when it is what makes the page `noindex`; a `Set-Cookie` header is reported only as present;
+- the redirect chain, when there is one;
+- the request sequence the CLI recorded: first state, last state and the number of requests, for example `MISS` -> `HIT` over 2 requests (HIT on request 2 of 2), or `ERROR` on the first and on the last of 4 requests. A page that was not a HIT on the first request and was a HIT after the CLI repeated it is listed separately, so a one-off MISS is easy to tell from a MISS that stays;
+- the state of the same URL in the previous Production deploy, when there is a previous receipt.
+
+Privacy: this is shown only in the Check and the job summary, in your repository. Nothing new is sent to sitewarm: the receipt payload is exactly what "What is sent" lists, and a test compares it with the payload of v1.2.0. A header whose name suggests a credential (`set-cookie`, `authorization`, anything with token, key, secret, password or session in its name) is never printed, and a value that looks like a token, key, secret, password or bearer credential is replaced with `[redacted]`.
+
+What it cannot show, because the pinned CLI (1.0.2) does not report it: the status and headers of the requests between the first and the last, the `Location` value of a redirect (the chain is shown), and `X-Robots-Tag` unless it makes the page `noindex`. These are shown as absent and never guessed. It is still one runner at one PoP: the evidence tells you what that runner saw, not what other PoPs serve. See `docs/specs/evidence-in-the-check.md`.
 
 ## Deploy history (optional)
 
@@ -145,7 +163,7 @@ jobs:
 
 The token is a site token (`swr_...`) from your site page. Store it as a secret. The action masks it in the logs, never prints it, keeps it off command lines, and sends it only to `receipt-endpoint` over HTTPS. Redirects are not followed.
 
-What is sent: the repository name, commit SHA and ref, the run id, the environment, the CLI version, the runner's PoP, and for each checked URL and profile its URL, HTTP status, cache state, indexability, canonical URL, TTFB and whether it was warmed. No header values, cookies or page bodies are sent.
+What is sent: the repository name, commit SHA and ref, the run id, the environment, the CLI version, the runner's PoP, and for each checked URL and profile its URL, HTTP status, cache state, indexability, canonical URL, TTFB and whether it was warmed. No header values, cookies or page bodies are sent (the header evidence in the Check stays on the runner, see [Evidence in the Check](#evidence-in-the-check)).
 
 What you get back, under "Deploy history" in the Check and the job summary:
 
@@ -172,7 +190,7 @@ To make a bad result fail the step on purpose, set `receipt-fail-on`:
 | `regression` | sitewarm reports new regressions since the previous receipt, or the receipt could not be saved, so the result is unknown |
 | `not-warm` | the same, or any checked page is not served from cache |
 
-The step fails only after the Check is published, so the Check and the summary are always there. `receipt-fail-on` needs `site-token` and local mode. Any other value fails the step before anything runs. The `fail-on` input is different: it decides what turns the Check red and never fails the step.
+The step fails only after the Check is published, so the Check and the summary are always there. `receipt-fail-on` needs `site-token` and local mode. Any other value fails the step before anything runs. The `fail-on` input is different: it decides what turns the Check red and never fails the step. `receipt-fail-on: regression` is a strict opt-in: sitewarm counts a page that stopped being a HIT as a regression, so it can fail the step on a cache change alone. Leave it at `never` if you only want real breakage to be red.
 
 ## Limits
 

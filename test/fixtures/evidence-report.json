@@ -1,0 +1,131 @@
+{
+ "tool": "sitewarm",
+ "version": "1.0.2",
+ "results": [
+  {
+   "url": "https://example.com/",
+   "profile": "",
+   "state": "hit",
+   "http_status": 200,
+   "indexability": "noindex",
+   "set_cookie": false,
+   "attempts": 1,
+   "initial_state": "hit",
+   "indexability_detail": "X-Robots-Tag: noindex, nofollow",
+   "cdn": "cloudflare",
+   "cache_status_raw": "HIT",
+   "pop": "AMS",
+   "age": "30",
+   "cache_control": "public, max-age=60"
+  },
+  {
+   "url": "https://example.com/about",
+   "profile": "",
+   "state": "miss",
+   "http_status": 200,
+   "indexability": "indexable",
+   "set_cookie": true,
+   "attempts": 4,
+   "initial_state": "miss",
+   "cdn": "cloudflare",
+   "cache_status_raw": "MISS",
+   "pop": "AMS",
+   "age": "0",
+   "cache_control": "private, no-store",
+   "vary": "Cookie",
+   "ttfb_first_ms": 410,
+   "ttfb_final_ms": 395
+  },
+  {
+   "url": "https://example.com/pricing",
+   "profile": "",
+   "state": "hit",
+   "http_status": 200,
+   "indexability": "indexable",
+   "set_cookie": false,
+   "attempts": 2,
+   "initial_state": "miss",
+   "time_to_hit_ms": 10050,
+   "cdn": "cloudflare",
+   "cache_status_raw": "HIT",
+   "pop": "AMS",
+   "age": "3",
+   "cache_control": "public, s-maxage=300"
+  },
+  {
+   "url": "https://example.com/api/x",
+   "profile": "",
+   "state": "error",
+   "http_status": 500,
+   "indexability": "indexable",
+   "set_cookie": false,
+   "attempts": 4,
+   "initial_state": "error",
+   "detail": "HTTP 500"
+  },
+  {
+   "url": "https://example.com/old",
+   "profile": "",
+   "state": "client-error",
+   "http_status": 404,
+   "indexability": "indexable",
+   "set_cookie": false,
+   "attempts": 1,
+   "initial_state": "client-error",
+   "cdn": "fastly",
+   "cache_status_raw": "MISS, MISS",
+   "pop": "cache-ams1",
+   "redirects": [
+    {
+     "url": "https://example.com/old",
+     "status": 301
+    }
+   ],
+   "final_url": "https://example.com/gone"
+  },
+  {
+   "url": "https://example.com/stale",
+   "profile": "",
+   "state": "stale",
+   "http_status": 200,
+   "indexability": "indexable",
+   "set_cookie": false,
+   "attempts": 3,
+   "initial_state": "stale",
+   "cdn": "cloudflare",
+   "cache_status_raw": "STALE",
+   "pop": "AMS",
+   "age": "120",
+   "cache_control": "public, max-age=60"
+  },
+  {
+   "url": "https://example.com/shop",
+   "profile": "",
+   "state": "bypass",
+   "http_status": 200,
+   "indexability": "indexable",
+   "set_cookie": false,
+   "attempts": 1,
+   "initial_state": "bypass",
+   "cdn": "vercel",
+   "cache_status_raw": "BYPASS",
+   "pop": "fra1"
+  },
+  {
+   "url": "https://example.com/robots-skipped",
+   "profile": "",
+   "state": "skipped-robots",
+   "indexability": "indexable",
+   "set_cookie": false,
+   "attempts": 1
+  },
+  {
+   "url": "https://example.com/inc",
+   "profile": "",
+   "state": "incomplete",
+   "indexability": "indexable",
+   "set_cookie": false,
+   "attempts": 1
+  }
+ ]
+}

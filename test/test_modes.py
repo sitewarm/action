@@ -18,7 +18,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parent
 sys.path.insert(0, str(HERE))
 from extract_step import step_script  # noqa: E402
-from test_action import render  # noqa: E402
+from test_action import render, without_evidence  # noqa: E402
 
 ACTION = str(ROOT / "action.yml")
 FIX = HERE / "fixtures"
@@ -116,9 +116,24 @@ class StepsAreGatedByMode(unittest.TestCase):
 
 
 class LocalModeVerdictIsUnchanged(unittest.TestCase):
-    def test_fail_on_unset_gives_the_v1_0_1_verdict(self):
+    def test_explicit_v1_0_1_fail_on_still_gives_the_v1_0_1_verdict(self):
         golden = json.loads((FIX / "benign.golden.json").read_text())
-        self.assertEqual(render("benign-report.json", "benign-prev.json", fail_on=""), golden)  # the v1.0.1 default, now applied in the script
+        self.assertEqual(without_evidence(render("benign-report.json", "benign-prev.json", fail_on="5xx,noindex,regression")), golden)  # an explicit value is honored byte for byte (the evidence section is new in v1.3.0)
+
+    def test_fail_on_unset_still_fails_on_a_5xx_or_a_noindex_page(self):
+        got = render("benign-report.json", "benign-prev.json", fail_on="")
+        self.assertEqual(got["conclusion.txt"].strip(), "failure")
+        self.assertIn("The Check is red only for a 5xx, a page that answers with a 4xx (such as a 404), a noindex page", got["summary.md"])
+
+    def test_default_a_404_page_is_red_and_an_explicit_value_without_client_error_is_not(self):
+        self.assertEqual(render("client-error-report.json", "client-error-prev.json", fail_on="")["conclusion.txt"].strip(), "failure")
+        self.assertEqual(render("client-error-report.json", None, fail_on="")["conclusion.txt"].strip(), "failure")
+        self.assertEqual(render("client-error-report.json", None, fail_on="5xx,noindex")["conclusion.txt"].strip(), "neutral")  # explicit, honored as written
+        self.assertEqual(render("client-error-report.json", None, fail_on="5xx,noindex,regression")["conclusion.txt"].strip(), "neutral")  # the v1.1.0 strict value still ignores a 4xx
+        self.assertNotIn("4xx", render("client-error-report.json", None, fail_on="5xx,noindex")["summary.md"].split("The verdict follows")[1].split("A MISS")[0])
+
+    def test_default_a_redirect_error_and_a_cache_problem_stay_out_of_the_red(self):
+        self.assertEqual(render("cache-only-report.json", "cache-only-prev.json", fail_on="")["conclusion.txt"].strip(), "neutral")
 
 
 class ValidateInputs(unittest.TestCase):

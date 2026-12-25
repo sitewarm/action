@@ -1,0 +1,25 @@
+{
+ "results": [
+  {
+   "url": "https://example.com/",
+   "profile": "",
+   "state": "hit",
+   "http_status": 200,
+   "indexability": "indexable",
+   "pop": "AMS"
+  },
+  {
+   "url": "https://example.com/about",
+   "profile": "",
+   "state": "hit",
+   "http_status": 200,
+   "indexability": "indexable",
+   "pop": "AMS"
+  },
+  {
+   "url": "https://example.com/faq",
+   "profile": "",
+   "state": "incomplete"
+  }
+ ]
+}

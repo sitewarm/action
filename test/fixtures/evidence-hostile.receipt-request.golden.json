@@ -1,0 +1,33 @@
+{
+ "client": {
+  "name": "sitewarm",
+  "version": "1.0.2"
+ },
+ "commit": {
+  "ref": "refs/heads/main",
+  "sha": "0123456789abcdef0123456789abcdef01234567"
+ },
+ "environment": "production",
+ "measured_from": {
+  "kind": "github-actions-runner",
+  "pop": "<script>alert(1)</script>"
+ },
+ "repo": "o/r",
+ "run": {
+  "attempt": 1,
+  "finished_at": null,
+  "id": "42",
+  "started_at": null
+ },
+ "schema": 1,
+ "urls": [
+  {
+   "cache": "miss",
+   "indexability": "noindex",
+   "profile": "",
+   "status": 200,
+   "url": "https://example.com/h",
+   "warmed": false
+  }
+ ]
+}

@@ -24,7 +24,15 @@ def run_script(script: str, env: dict, path_prefix: str = "") -> subprocess.Comp
     return subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=full)
 
 
-def render(report: str, prev: str | None, fail_on: str = "5xx,noindex,regression") -> dict:
+EVIDENCE = re.compile(r"\n\n### Evidence from the runner\n.*?(?=\n\n\*\*Incomplete run|\n\nThe verdict follows)", re.S)
+
+
+def without_evidence(files: dict) -> dict:
+    """The goldens predate the evidence section (v1.3.0): they still prove that everything else is byte for byte what it was."""
+    return {k: (EVIDENCE.sub("", v) if k == "summary.md" else v) for k, v in files.items()}
+
+
+def render(report: str, prev: str | None, fail_on: str = "5xx,noindex,regression", with_stdout: bool = False) -> dict:
     """Runs the 'Build the verdict' step on a fixture and returns the files it writes."""
     tmp = pathlib.Path(tempfile.mkdtemp())
     if prev:
@@ -34,12 +42,15 @@ def render(report: str, prev: str | None, fail_on: str = "5xx,noindex,regression
            "SITE_URL": "https://example.com", "SHA": "0123456789abcdef0123456789abcdef01234567", "OUT": str(out)}
     r = run_script(step_script(ACTION, "Build the verdict"), env)
     assert r.returncode == 0, r.stderr
-    return {n: (out / n).read_text() for n in ("summary.md", "title.txt", "conclusion.txt")}
+    files = {n: (out / n).read_text() for n in ("summary.md", "title.txt", "conclusion.txt")}
+    if with_stdout:
+        files["stdout"] = r.stdout
+    return files
 
 
 class BenignOutputIsUnchanged(unittest.TestCase):
     def test_matches_golden_made_from_v1_0_1(self):
-        got = render("benign-report.json", "benign-prev.json")
+        got = without_evidence(render("benign-report.json", "benign-prev.json"))
         want = json.loads((FIX / "benign.golden.json").read_text())
         self.assertEqual(got, want)
 
@@ -79,6 +90,157 @@ class SummaryEscaping(unittest.TestCase):
     def test_the_verdict_is_still_computed(self):
         self.assertEqual(self.out["conclusion.txt"].strip(), "failure")  # HIT -> miss is a regression, and a noindex page
         self.assertIn("1 regressions", self.out["title.txt"])
+
+
+class CacheProblemsAreWarningsByDefault(unittest.TestCase):
+    """Owner decision 2026-12-24: red only for real breakage; MISS, BYPASS and HIT-to-not-HIT are a warning (neutral)."""
+
+    def test_default_a_cache_regression_is_neutral_with_a_warning_annotation(self):
+        out = render("cache-only-report.json", "cache-only-prev.json", fail_on="", with_stdout=True)
+        self.assertEqual(out["conclusion.txt"].strip(), "neutral")
+        self.assertIn("Warning, not a failure: 2 pages are no longer served from cache", out["summary.md"])
+        self.assertIn("HIT to miss (warning)", out["summary.md"])
+        self.assertIn("Add `regression` or `miss` to `fail-on`", out["summary.md"])
+        self.assertIn("::warning title=sitewarm::2 page(s) that were served from cache in the previous deploy are not now.", out["stdout"])
+
+    def test_default_without_a_previous_receipt_a_miss_is_neutral_with_a_warning(self):
+        out = render("cache-only-report.json", None, fail_on="", with_stdout=True)
+        self.assertEqual(out["conclusion.txt"].strip(), "neutral")
+        self.assertIn("::warning title=sitewarm::2 page(s) are not served from cache.", out["stdout"])
+
+    def test_explicit_regression_keeps_the_strict_verdict(self):
+        out = render("cache-only-report.json", "cache-only-prev.json", fail_on="5xx,noindex,regression", with_stdout=True)
+        self.assertEqual(out["conclusion.txt"].strip(), "failure")
+        self.assertNotIn("::warning", out["stdout"])
+        self.assertNotIn("(warning)", out["summary.md"])
+
+    def test_explicit_miss_makes_a_miss_red(self):
+        self.assertEqual(render("cache-only-report.json", None, fail_on="5xx,noindex,miss")["conclusion.txt"].strip(), "failure")
+
+    def test_breakage_is_red_by_default_and_has_no_cache_warning(self):
+        out = render("breakage-report.json", "cache-only-prev.json", fail_on="", with_stdout=True)
+        self.assertEqual(out["conclusion.txt"].strip(), "failure")
+        self.assertNotIn("::warning", out["stdout"])
+
+    def test_all_hit_is_green_and_silent(self):
+        out = render("benign-report.json", None, fail_on="none", with_stdout=True)  # not a state name: nothing fails, nothing is a cache warning here
+        self.assertNotIn("page(s) that were served from cache", out["stdout"])
+
+
+class IncompleteRunIsAWarning(unittest.TestCase):
+    """Owner decision 2026-12-24: a run that did not check every URL is a warning (neutral), not a failure."""
+
+    def test_default_all_hit_but_incomplete_is_neutral_not_green_with_a_warning(self):
+        out = render("incomplete-report.json", None, fail_on="", with_stdout=True)
+        self.assertEqual(out["conclusion.txt"].strip(), "neutral")
+        self.assertIn("Warning, not a failure: the run ended before 1 URL was checked", out["summary.md"])
+        self.assertIn("**Incomplete run (warning):** 1 URL(s)", out["summary.md"])
+        self.assertIn("Add `incomplete` to `fail-on` to make it red.", out["summary.md"])
+        self.assertIn("::warning title=sitewarm::The run ended before 1 URL(s) were checked. This is a warning, not a failure", out["stdout"])
+
+    def test_the_old_strict_default_list_also_stays_neutral(self):
+        self.assertEqual(render("incomplete-report.json", None, fail_on="5xx,noindex,client-error")["conclusion.txt"].strip(), "neutral")
+
+    def test_explicit_incomplete_makes_it_red_without_the_warning(self):
+        out = render("incomplete-report.json", None, fail_on="5xx,noindex,incomplete", with_stdout=True)
+        self.assertEqual(out["conclusion.txt"].strip(), "failure")
+        self.assertIn("`incomplete` is in `fail-on`, so this turns the Check red.", out["summary.md"])
+        self.assertNotIn("::warning", out["stdout"])
+
+    def test_real_breakage_still_wins_over_an_incomplete_note(self):
+        out = render("breakage-report.json", "cache-only-prev.json", fail_on="", with_stdout=True)
+        self.assertEqual(out["conclusion.txt"].strip(), "failure")
+        self.assertNotIn("Incomplete run", out["summary.md"])
+
+
+class EvidenceInTheCheck(unittest.TestCase):
+    """The Check shows what the runner saw for the URLs behind the verdict (v1.3.0). Runner only: see test_receipt for the receipt."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.out = render("evidence-report.json", "evidence-prev.json", fail_on="")
+        cls.text = cls.out["summary.md"]
+        cls.sections = {m.group(1): m.group(0) for m in re.finditer(r"#### `([^`]+)`[^\n]*\n(?:- .*\n?)+", cls.text)}
+
+    def test_each_driver_has_pop_status_and_the_cache_headers_the_cli_reports(self):
+        s = self.sections["/about"]
+        for want in ("PoP `AMS`", "status `200`", "CDN `cloudflare`", "`cf-cache-status: MISS`", "`age: 0`", "`cache-control: private, no-store`", "`vary: Cookie`"):
+            self.assertIn(want, s)
+        self.assertIn("`x-vercel-cache: BYPASS`", self.sections["/shop"])
+        self.assertIn("`x-cache: MISS, MISS`", self.sections["/old"])
+        self.assertIn("`x-robots-tag: noindex, nofollow`", self.sections["/"])
+        self.assertIn("Redirects: `301 /old` → `/gone`", self.sections["/old"])
+
+    def test_failures_come_first_then_warnings_and_unverified_urls_are_left_out(self):
+        order = list(self.sections)
+        self.assertEqual(order[:3], ["/", "/api/x", "/old"])  # red: noindex, 5xx, 4xx
+        self.assertEqual(sorted(order[3:]), ["/about", "/shop", "/stale"])  # warnings
+        self.assertNotIn("/robots-skipped", order)  # never requested
+        self.assertNotIn("/inc", order)  # no response to show
+        self.assertNotIn("/pricing", order)  # a HIT is not a problem
+        self.assertIn("#### `/` HIT (red)", self.text)
+        self.assertIn("#### `/about` MISS (warning)", self.text)
+
+    def test_the_sequence_tells_a_repeated_miss_from_a_one_off(self):
+        self.assertIn("`MISS` on the first and on the last of 4 requests", self.sections["/about"])
+        self.assertIn("`ERROR` on the first and on the last of 4 requests", self.sections["/api/x"])
+        self.assertIn("1 request: `BYPASS`", self.sections["/shop"])
+        self.assertIn("`MISS` → `HIT` over 2 requests (HIT on request 2 of 2, 10050 ms after the first)", self.text)  # one-off MISS, a HIT on repeat
+        self.assertIn("**Not a HIT on the first request, a HIT after the CLI repeated it** (1): `/pricing`", self.text)
+
+    def test_the_previous_deploy_is_shown_from_the_receipt_already_read_on_the_runner(self):
+        self.assertIn("Previous Production deploy: `HIT`", self.sections["/about"])
+        self.assertNotIn("Previous Production deploy", self.sections["/api/x"])
+
+    def test_a_set_cookie_is_only_ever_reported_as_present(self):
+        self.assertIn("a `Set-Cookie` header was present (only that is recorded; its value is never read or shown)", self.sections["/about"])
+        self.assertNotIn("set-cookie:", self.text.lower())
+
+    def test_gaps_are_documented_not_invented(self):
+        self.assertIn("Not in the report of CLI 1.0.2, so not shown and never guessed", self.text)
+        self.assertNotIn("location:", self.text.lower())  # no Location value exists in the report; only the chain is shown
+
+    def test_at_most_ten_urls_and_the_rest_are_counted(self):
+        rows = [{"url": f"https://example.com/p{i}", "profile": "", "state": "miss", "http_status": 200, "attempts": 1, "initial_state": "miss"} for i in range(13)]
+        many = FIX / "_many.json"
+        many.write_text(json.dumps({"results": rows}))
+        try:
+            out = render("_many.json", None, fail_on="")
+        finally:
+            many.unlink()
+        self.assertEqual(len(re.findall(r"^#### ", out["summary.md"], re.M)), 10)
+        self.assertIn("and 3 more in the table above.", out["summary.md"])
+
+    def test_no_problem_no_evidence_section(self):
+        rows = [{"url": "https://example.com/", "profile": "", "state": "hit", "http_status": 200, "indexability": "indexable", "pop": "AMS", "attempts": 1, "initial_state": "hit"}]
+        allhit = FIX / "_allhit.json"
+        allhit.write_text(json.dumps({"results": rows}))
+        try:
+            out = render("_allhit.json", None, fail_on="")
+        finally:
+            allhit.unlink()
+        self.assertEqual(out["conclusion.txt"].strip(), "success")
+        self.assertNotIn("Evidence from the runner", out["summary.md"])
+
+    def test_credentials_in_header_values_and_rogue_fields_are_never_printed(self):
+        text = render("evidence-hostile-report.json", None, fail_on="")["summary.md"]
+        for secret in ("SUPERSECRET123", "SECRETJWT", "k_live_999", "TOPSECRET", "tok_777", "abc123XYZ", "hunter2", "qwerty", "zzz999", "secret=abc"):
+            self.assertNotIn(secret, text)
+        self.assertIn("token=[redacted]", text)
+        self.assertIn("password=[redacted]", text)
+        self.assertIn("X-Api-Key=[redacted]", text)
+        for name in ("authorization", "x-auth-token", "set-cookie"):
+            self.assertNotIn(name + ":", text.lower())
+
+    def test_hostile_values_stay_inside_code_spans(self):
+        text = render("evidence-hostile-report.json", None, fail_on="")["summary.md"]
+        for line in text.split("\n"):
+            if line.startswith("- ") or line.startswith("#### "):
+                self.assertEqual(line.count("`") % 2, 0, line)
+        self.assertNotIn("evil`cdn", text)
+
+    def test_the_check_still_fits_when_every_slot_is_used(self):
+        self.assertLess(len(self.text.encode()), 58000)
 
 
 DOWNLOAD = "Download and verify the sitewarm CLI"

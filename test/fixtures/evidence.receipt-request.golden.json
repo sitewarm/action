@@ -1,0 +1,96 @@
+{
+ "client": {
+  "name": "sitewarm",
+  "version": "1.0.2"
+ },
+ "commit": {
+  "ref": "refs/heads/main",
+  "sha": "0123456789abcdef0123456789abcdef01234567"
+ },
+ "environment": "production",
+ "measured_from": {
+  "kind": "github-actions-runner",
+  "pop": "AMS"
+ },
+ "repo": "o/r",
+ "run": {
+  "attempt": 1,
+  "finished_at": null,
+  "id": "42",
+  "started_at": null
+ },
+ "schema": 1,
+ "urls": [
+  {
+   "cache": "hit",
+   "indexability": "noindex",
+   "profile": "",
+   "status": 200,
+   "url": "https://example.com/",
+   "warmed": false
+  },
+  {
+   "cache": "miss",
+   "indexability": "indexable",
+   "profile": "",
+   "status": 200,
+   "ttfb_ms": 395,
+   "url": "https://example.com/about",
+   "warmed": false
+  },
+  {
+   "cache": "hit",
+   "indexability": "indexable",
+   "profile": "",
+   "status": 200,
+   "url": "https://example.com/pricing",
+   "warmed": false
+  },
+  {
+   "cache": "error",
+   "indexability": "indexable",
+   "profile": "",
+   "status": 500,
+   "url": "https://example.com/api/x",
+   "warmed": false
+  },
+  {
+   "cache": "client-error",
+   "indexability": "indexable",
+   "profile": "",
+   "status": 404,
+   "url": "https://example.com/old",
+   "warmed": false
+  },
+  {
+   "cache": "stale",
+   "indexability": "indexable",
+   "profile": "",
+   "status": 200,
+   "url": "https://example.com/stale",
+   "warmed": false
+  },
+  {
+   "cache": "bypass",
+   "indexability": "indexable",
+   "profile": "",
+   "status": 200,
+   "url": "https://example.com/shop",
+   "warmed": false
+  },
+  {
+   "cache": "skipped-robots",
+   "indexability": "indexable",
+   "profile": "",
+   "url": "https://example.com/robots-skipped",
+   "warmed": false
+  },
+  {
+   "cache": "incomplete",
+   "indexability": "indexable",
+   "profile": "",
+   "url": "https://example.com/inc",
+   "warmed": false
+  }
+ ]
+}

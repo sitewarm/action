@@ -30,7 +30,7 @@ inputs:
     required: false
     default: production
   fail-on:
-    description: "Comma list that turns the job or Check red. Unset, local mode uses 5xx,noindex,regression (add miss to make a MISS red) and hosted mode sends nothing, so the service default applies. Hosted mode takes cache states and noindex, or none."
+    description: "Comma list that turns the Check red. Unset, local mode uses 5xx,noindex,client-error: red only for a 5xx or an unreachable page, a page that answers with a 4xx (such as a 404), or a page that is noindex. A MISS, a bypass or a page that stopped being a HIT is a warning (neutral), because it is measured from one runner in one place. Add regression (a page that was a HIT is not now) or miss for a strict Check; an explicit value is honored as written. Hosted mode sends nothing when unset, so the service default applies; it takes cache states and noindex, or none."
     required: false
     default: ''
   version:
@@ -296,7 +296,7 @@ runs:
         # Outputs in $OUT: summary.md, title.txt, conclusion.txt (success|failure|neutral), state.json.
         set -euo pipefail
 
-        : "${REPORT:?}" "${FAIL_ON:=5xx,noindex,regression}" "${SITE_URL:=}" "${SHA:=}" "${OUT:?}"
+        : "${REPORT:?}" "${FAIL_ON:=5xx,noindex,client-error}" "${SITE_URL:=}" "${SHA:=}" "${OUT:?}"
         PREV="${PREV:-}"
         mkdir -p "$OUT"
 
@@ -321,13 +321,49 @@ runs:
           def tcode: code | gsub("\\|"; "\\|");
           def path: (. | sub("^https?://[^/]+"; "") | if . == "" then "/" else . end);
           def lbl: ((.u | path) + (if .pf != "" then " (" + .pf + ")" else "" end));
+          def clip($n): if length > $n then .[0:$n] + "..." else . end;
+          # Evidence (runner only, never sent anywhere). Header names are fixed text chosen here, not read from the report. A value that
+          # looks like a credential is replaced, and a header whose name suggests a credential is never printed at all.
+          def scrub: gsub("(?<k>(token|key|secret|passw(or)?d|auth[a-z]*|session[a-z_-]*|sid|jwt|cookie)[a-z_-]*)\\s*[=:]\\s*[^,; ]+"; "\(.k)=[redacted]"; "i")
+                     | gsub("bearer\\s+[A-Za-z0-9._~+/=-]+"; "bearer [redacted]"; "i");
+          def sensitive_name: test("cookie|authoriz|auth|token|key|secret|passw|session|credential|bearer|jwt|sid"; "i");
+          def hdr($n; $v): if $v == null or $v == "" or ($n | sensitive_name) then empty else "`" + (($n + ": " + ($v | tostring | oneline | scrub | clip(160))) | code) + "`" end;
+          def cachehdr: ({"cloudflare": "cf-cache-status", "cloudfront": "x-cache", "fastly": "x-cache", "akamai": "x-cache", "vercel": "x-vercel-cache"}[(. // "") | tostring | ascii_downcase]) // "cache-status";
+          def seqtext:
+            (.attempts // null) as $n | (.initial_state // null) as $i | (.state // "") as $s
+            | if ($n | type) != "number" then "not reported by this CLI version"
+              elif $n <= 1 then "1 request: `" + ($s | code | ascii_upcase) + "`"
+              elif ($i != null and $i != $s) then "`" + ($i | code | ascii_upcase) + "` \u2192 `" + ($s | code | ascii_upcase) + "` over " + ($n | floor | tostring) + " requests"
+                   + (if $s == "hit" then " (HIT on request " + ($n | floor | tostring) + " of " + ($n | floor | tostring) + (if .time_to_hit_ms != null then ", " + (.time_to_hit_ms | tostring | code) + " ms after the first" else "" end) + ")"
+                      else " (last status " + (if .http_status then (.http_status | tostring | code) else "none" end) + ")" end)
+              else "`" + ($s | code | ascii_upcase) + "` on the first and on the last of " + ($n | floor | tostring) + " requests; the CLI does not record the requests in between" end;
+          def evblock($rm; $pm):
+            . as $r | ($rm[$r.k] // {}) as $e
+            | ([(if ($e.pop // "") != "" then "PoP `" + ($e.pop | code | clip(40)) + "`" else "PoP not reported" end),
+                (if $e.http_status then "status `" + ($e.http_status | tostring | code) + "`" else "no HTTP response" end),
+                (if ($e.cdn // "") != "" then "CDN `" + ($e.cdn | code | clip(40)) + "`" else empty end)] | join(", ")) as $obs
+            | ([hdr(($e.cdn | cachehdr); $e.cache_status_raw)]
+               + [($e.other_cdns // [])[0:2][] | hdr((.cdn | cachehdr); .raw)]
+               + [hdr("age"; $e.age), hdr("cache-control"; $e.cache_control), hdr("vary"; $e.vary)]
+               + [if (($e.indexability_detail // "") | test("^x-robots-tag:"; "i")) then hdr("x-robots-tag"; ($e.indexability_detail | sub("^x-robots-tag:\\s*"; ""; "i"))) else empty end]
+               + [if $e.set_cookie == true then "a `Set-Cookie` header was present (only that is recorded; its value is never read or shown)" else empty end]) as $hs
+            | ($e.redirects // []) as $rd
+            | "#### `" + ($r | lbl | code) + "` " + ($r.s | ascii_upcase | esc) + (if $r.red then " (red)" else " (warning)" end)
+              + "\n- Observed by the runner: " + $obs
+              + "\n- Cache headers as seen by the runner: " + (if ($hs | length) == 0 then "none reported" else ($hs | join(", ")) end)
+              + (if ($e.indexability // "") != "" and $e.indexability != "indexable" and (($e.indexability_detail // "") | test("^x-robots-tag:"; "i") | not)
+                 then "\n- Indexability: `" + ($e.indexability | code | clip(40)) + "`" + (if ($e.indexability_detail // "") != "" then " (`" + ($e.indexability_detail | oneline | scrub | clip(160) | code) + "`)" else "" end) else "" end)
+              + (if ($rd | length) > 0 then "\n- Redirects: " + ([$rd[0:3][] | "`" + ((.status | tostring) + " " + (.url | tostring | path | scrub | clip(100)) | code) + "`"] | join(" \u2192 ")) + " \u2192 `" + (($e.final_url // "") | path | scrub | clip(100) | code) + "`" else "" end)
+              + "\n- Request sequence (the CLI keeps the first and the last request): " + ($e | seqtext)
+              + (if $e.ttfb_first_ms != null and $e.ttfb_final_ms != null then "\n- TTFB: first request `" + ($e.ttfb_first_ms | tostring | code) + "` ms, last request `" + ($e.ttfb_final_ms | tostring | code) + "` ms" else "" end)
+              + (if $pm[$r.k] != null then "\n- Previous Production deploy: `" + ($pm[$r.k].s | tostring | code | ascii_upcase) + "`" else "" end);
           def skipped: (.s == "skipped-robots" or .s == "incomplete");
           def err: (.s == "error");
           def noidx: (.i == "noindex" or .i == "indexability-error");
           def isok: (.s == "hit" and (err | not) and (noidx | not));
           def cause:
             if err then {c: "No response or a 5xx after 3 retries", f: "Check the origin and the CDN for errors at deploy time"}
-            elif noidx then {c: ("The page is served with noindex" + (if .d then " (" + (.d | tostring) + ")" else "" end)),
+            elif noidx then {c: ("The page is served with noindex" + (if .d then " (" + (.d | tostring | scrub) + ")" else "" end)),
                              f: "Remove the noindex directive if this page should be indexed"}
             elif .s == "challenged" then {c: "A bot challenge answered the runner", f: "Allow the sitewarm User-Agent token in your bot protection; a User-Agent rule may not be enough"}
             elif .s == "client-error" then {c: "The URL answers with a 4xx", f: "Check that the page still exists or update your URL list"}
@@ -336,10 +372,10 @@ runs:
             elif .s == "incomplete" then {c: "The run ended before this URL was verified", f: "Re-run the workflow"}
             elif .s == "hit" then {c: "", f: ""}
             elif .sc == true then {c: "A Set-Cookie header makes many CDNs skip the cache", f: "Remove it from cacheable pages or serve them without a cookie"}
-            elif (.cc // "" | test("no-store|private|max-age=0|no-cache"; "i")) then {c: ("Cache-Control is " + (.cc | tostring)), f: "Use a public Cache-Control with a positive s-maxage or max-age if this page should be cached"}
-            elif (.v // "" | test("cookie|\\*"; "i")) then {c: ("Vary is " + (.v | tostring)), f: "Vary on cookie or * splits or disables the cache; vary on less if you can"}
+            elif (.cc // "" | test("no-store|private|max-age=0|no-cache"; "i")) then {c: ("Cache-Control is " + (.cc | tostring | scrub)), f: "Use a public Cache-Control with a positive s-maxage or max-age if this page should be cached"}
+            elif (.v // "" | test("cookie|\\*"; "i")) then {c: ("Vary is " + (.v | tostring | scrub)), f: "Vary on cookie or * splits or disables the cache; vary on less if you can"}
             elif .s == "bypass" then {c: "The CDN reported a bypass", f: "Check the CDN rules and the response headers for this URL"}
-            else {c: ("Cause not determined" + (if .det then ": " + (.det | tostring) else "" end)), f: ""} end;
+            else {c: ("Cause not determined" + (if .det then ": " + (.det | tostring | scrub) else "" end)), f: ""} end;
 
           . as $cur
           | ($prev[0] // []) as $p
@@ -361,6 +397,7 @@ runs:
                   else empty end)) as $rec
           | ($failOn | split(",") | map(gsub("^\\s+|\\s+$"; ""))) as $fo
           | ($fo | index("5xx") != null) as $f5 | ($fo | index("noindex") != null) as $fn | ($fo | index("regression") != null) as $fr
+          | ($reg | map(select(.kind | startswith("HIT to")))) as $regc
           | ($fo | index("miss") != null) as $fm | ($fo | index("client-error") != null) as $fc | ($fo | index("incomplete") != null) as $fi
           | ($cur | map(select(.s == "miss")) | length) as $nmiss
           | ($cur | map(select(.s == "client-error")) | length) as $ncl
@@ -368,13 +405,27 @@ runs:
           | ([($f5 and ($errs | length) > 0), ($fn and ($nois | length) > 0), ($fr and ($reg | length) > 0),
               ($fm and $nmiss > 0), ($fc and $ncl > 0), ($fi and $ninc > 0)] | any) as $fail
           | (if ($ver | length) == 0 then "neutral" elif $fail then "failure"
-             elif ($ver | all(.s == "hit")) then "success" else "neutral" end) as $concl
+             elif ($ver | all(.s == "hit")) and $ninc == 0 then "success" else "neutral" end) as $concl
           | ($cur | map(select(.s == "hit")) | length) as $nhit
           | ($cur | map(.p) | map(select(. != null)) | unique | join(", ")) as $pops
           | (if $pops == "" then "PoP not reported by the CDN" else "PoP " + ($pops | esc) end) as $popcopy
           | ($cur | map(select((isok | not) and (skipped | not) or skipped))) as $problems
           | ($problems | length) as $np
           | ($problems[0:50]) as $shown
+          | ($rep[0].results | map({key: (.url + "|" + (.profile // "")), value: .}) | from_entries) as $rm
+          | ($reg | map(.k)) as $regk
+          | ($cur | map(select(skipped | not) | select(isok | not))
+              | map(. as $r | $r + {red: ((err and $f5) or (noidx and $fn) or (.s == "client-error" and $fc) or (.s == "miss" and $fm) or ($fr and (($regk | index($r.k)) != null)))})) as $evc
+          | (($evc | map(select(.red))) + ($evc | map(select(.red | not)))) as $evall
+          | ($evall[0:10]) as $evrows
+          | ($cur | map(select(.s == "hit") | . as $r | ($rm[$r.k] // {}) as $e | select(($e.initial_state // "hit") != "hit" and (($e.attempts // 1) | type) == "number" and ($e.attempts // 1) > 1) | {r: $r, e: $e})) as $warmed
+          | (if ($evrows | length) == 0 and ($warmed | length) == 0 then "" else
+              "\n\n### Evidence from the runner\n\nWhat the runner saw for the pages behind this verdict: red first, then warnings, at most 10. It is shown only in this Check and job summary: no header value is sent to sitewarm. It is one runner at one PoP, so a MISS is a measurement and not proof that the deploy broke anything; the request sequence tells a one-off MISS from a repeated one."
+              + (if ($evrows | length) == 0 then "" else "\n\n" + ($evrows | map(evblock($rm; $pm)) | join("\n\n")) end)
+              + (if ($evall | length) > 10 then "\n\nand " + ((($evall | length) - 10) | tostring) + " more in the table above." else "" end)
+              + (if ($warmed | length) == 0 then "" else "\n\n**Not a HIT on the first request, a HIT after the CLI repeated it** (" + ($warmed | length | tostring) + "): " + ($warmed[0:5] | map("`" + (.r | lbl | code) + "` (" + (.e | seqtext) + ")") | join(", ")) + (if ($warmed | length) > 5 then " and " + ((($warmed | length) - 5) | tostring) + " more" else "" end) + "." end)
+              + "\n\nNot in the report of CLI 1.0.2, so not shown and never guessed: the requests between the first and the last, the `Location` value of a redirect (only the chain is shown) and `X-Robots-Tag` unless it makes the page `noindex`. Credentials are never shown: `Set-Cookie` appears only as present, and a value that looks like a token, key or secret is replaced with `[redacted]`."
+            end) as $evid
           | ($concl) as $cc
           | {
               conclusion: $cc,
@@ -382,7 +433,10 @@ runs:
                      + ($nois | length | tostring) + " noindex, " + ($reg | length | tostring) + " regressions"),
               summary: (
                 "**" + (if $cc == "success" then "Passed" elif $cc == "failure" then "Regression found"
-                         elif ($ver | length) == 0 then "Nothing could be verified" else "No regression; some URLs are not served from cache" end) + "**"
+                         elif ($ver | length) == 0 then "Nothing could be verified"
+                         elif $ninc > 0 then "Warning, not a failure: the run ended before " + ($ninc | tostring) + (if $ninc == 1 then " URL was" else " URLs were" end) + " checked"
+                         elif ($regc | length) > 0 then "Warning, not a failure: " + ($regc | length | tostring) + (if ($regc | length) == 1 then " page is" else " pages are" end) + " no longer served from cache"
+                         else "No regression; some URLs are not served from cache" end) + "**"
                 + (if $cc == "neutral" and ($ver | length) == 0 then " (the list, robots.txt or the run prevented any verification; this is not a regression)" else "" end)
                 + "\n\nMeasured from the GitHub Actions runner (" + $popcopy + "). Only that PoP was checked; other PoPs were not."
                 + (if $site != "" then "\nSite: " + ($site | esc) else "" end) + (if $sha != "" then "\nCommit: `" + $sha[0:12] + "`" else "" end)
@@ -395,20 +449,33 @@ runs:
                 + (if ($havePrev | not) then "First run for this environment: this is the baseline, nothing to compare."
                    elif ($reg | length) == 0 and ($rec | length) == 0 then "No change in HIT, errors or noindex."
                    else
-                     (if ($reg | length) > 0 then "**Regressions**\n" + ($reg | map("- `" + (lbl | code) + "`: " + (.kind | esc)) | join("\n")) + "\n" else "" end)
+                     (if ($reg | length) > 0 then "**Regressions**\n" + ($reg | map("- `" + (lbl | code) + "`: " + (.kind | esc) + (if ($fr | not) and (.kind | startswith("HIT to")) then " (warning)" else "" end)) | join("\n")) + "\n" else "" end)
                      + (if ($rec | length) > 0 then "\n**Recovered**\n" + ($rec | map("- `" + (lbl | code) + "`") | join("\n")) + "\n" else "" end)
                    end)
                 + (if $np == 0 then "" else
                     "\n\n### URLs to look at\n\n| URL | State | Status | Cause | Fix |\n|---|---|---|---|---|\n"
                     + ($shown | map("| `" + (lbl | tcode) + "` | " + (.s | esc) + " | " + (.h | esc) + " | " + (cause.c | esc) + " | " + (cause.f | esc) + " |") | join("\n"))
                     + (if $np > 50 then "\n\nand " + (($np - 50) | tostring) + " more." else "" end) end)
-                + "\n\nThe verdict follows `fail-on: " + ($failOn | code) + "`. MISS alone never turns the Check red (it shows as neutral) unless `miss` is in that list."
-              )
+                + $evid
+                + (if $ninc == 0 then "" elif $fi then "\n\n**Incomplete run:** " + ($ninc | tostring) + " URL(s) were not checked because the run ended early. `incomplete` is in `fail-on`, so this turns the Check red."
+                   else "\n\n**Incomplete run (warning):** " + ($ninc | tostring) + " URL(s) were not checked because the run ended early (timeout or cancelled), so the result covers only part of the list. This is a warning, not a failure; re-run the workflow to check them. Add `incomplete` to `fail-on` to make it red." end)
+                + (if $fr then "\n\nThe verdict follows `fail-on: " + ($failOn | code) + "`. MISS alone never turns the Check red (it shows as neutral) unless `miss` is in that list."
+                   else "\n\nThe verdict follows `fail-on: " + ($failOn | code) + "`. The Check is red only for a 5xx, " + (if $fc then "a page that answers with a 4xx (such as a 404), " else "" end) + "a noindex page or a page that cannot be reached. A MISS, a bypass or a page that stopped being a HIT is a warning and shows as neutral: it is measured from one runner in one place, so it can be a cold PoP and not a broken deploy. Add `regression` or `miss` to `fail-on` to make it red."
+                   end)
+              ),
+              warn: {incomplete: $ninc, cache: ($regc | length), notwarm: ($ver | map(select(.s != "hit" and (err | not) and (noidx | not))) | length)}
             }' "$OUT/state.json" > "$OUT/result.json"
 
         jq -r .conclusion "$OUT/result.json" > "$OUT/conclusion.txt"
         jq -r .title "$OUT/result.json" > "$OUT/title.txt"
         jq -r .summary "$OUT/result.json" > "$OUT/summary.md"
+        # A cache problem is a warning annotation, never a failure: it is measured from one runner in one place.
+        if [ "$(cat "$OUT/conclusion.txt")" != "failure" ]; then
+          wc="$(jq -r .warn.cache "$OUT/result.json")"; wn="$(jq -r .warn.notwarm "$OUT/result.json")"; wi="$(jq -r .warn.incomplete "$OUT/result.json")"
+          if [ "$wi" != "0" ]; then echo "::warning title=sitewarm::The run ended before $wi URL(s) were checked. This is a warning, not a failure; re-run the workflow to check them. See the Check summary."
+          elif [ "$wc" != "0" ]; then echo "::warning title=sitewarm::$wc page(s) that were served from cache in the previous deploy are not now. This is a warning, not a failure (one runner, one PoP). See the Check summary."
+          elif [ "$wn" != "0" ]; then echo "::warning title=sitewarm::$wn page(s) are not served from cache. This is a warning, not a failure (one runner, one PoP). See the Check summary."; fi
+        fi
         SITEWARM_RENDER_EOF
         bash "$RUNNER_TEMP/render.sh"
         echo "conclusion=$(cat "$OUT/conclusion.txt")" >> "$GITHUB_OUTPUT"

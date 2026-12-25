@@ -1,0 +1,20 @@
+{
+ "results": [
+  {
+   "url": "https://example.com/",
+   "profile": "",
+   "state": "hit",
+   "http_status": 200,
+   "indexability": "indexable",
+   "pop": "AMS"
+  },
+  {
+   "url": "https://example.com/gone",
+   "profile": "",
+   "state": "client-error",
+   "http_status": 404,
+   "indexability": "indexable",
+   "pop": "AMS"
+  }
+ ]
+}

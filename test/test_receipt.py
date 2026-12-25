@@ -129,6 +129,40 @@ def unescaped_pipes(line):
 
 
 @unittest.skipUnless(shutil.which("openssl") and shutil.which("curl") and shutil.which("jq"), "needs openssl, curl and jq")
+class ReceiptIsUnchangedByEvidence(unittest.TestCase):
+    """v1.3.0 shows cache headers in the Check only. The receipt contract says "no header values": the payload must not change."""
+    URL_KEYS = {"url", "profile", "cache", "warmed", "status", "indexability", "canonical", "ttfb_ms"}
+    TOP_KEYS = {"schema", "run", "commit", "repo", "environment", "client", "measured_from", "urls"}
+
+    def check(self, report, golden):
+        rc, out, _, _, reqs = send({"body": ok_response()}, report=report)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(len(reqs), 1)
+        body = reqs[0]["body"]
+        self.assertEqual(body, json.loads((FIX / golden).read_text()))  # golden made with the receipt step of v1.2.0
+        self.assertEqual(set(body), self.TOP_KEYS)
+        self.assertEqual(set(body["measured_from"]), {"kind", "pop"})
+        for u in body["urls"]:
+            self.assertLessEqual(set(u), self.URL_KEYS)
+        return json.dumps(body).lower()
+
+    def test_payload_has_exactly_the_contract_fields_and_equals_the_v1_2_0_golden(self):
+        wire = self.check("evidence-report.json", "evidence.receipt-request.golden.json")
+        for leaked in ("cf-cache-status", "x-vercel-cache", "cache-control", "no-store", "vary", "cookie", "cache_status_raw", "x-robots-tag", "age", "attempts", "initial_state", "redirects"):
+            self.assertNotIn(leaked, wire)
+
+    def test_rogue_header_like_fields_in_the_report_never_reach_the_receipt(self):
+        wire = self.check("evidence-hostile-report.json", "evidence-hostile.receipt-request.golden.json")
+        for secret in ("supersecret123", "secretjwt", "k_live_999", "topsecret", "tok_777", "abc123xyz", "hunter2", "qwerty", "authorization", "set_cookie"):
+            self.assertNotIn(secret, wire)
+
+    def test_the_receipt_step_does_not_read_any_header_field(self):
+        script = step_script(ACTION, SEND)
+        for field in (".cache_status_raw", ".cache_control", ".age", ".vary", ".set_cookie", ".other_cdns", ".redirects", ".attempts", ".initial_state", ".indexability_detail", ".final_url"):
+            self.assertNotIn(field, script)
+
+
+@unittest.skipUnless(shutil.which("openssl") and shutil.which("curl") and shutil.which("jq"), "needs openssl, curl and jq")
 class ReceiptPosting(unittest.TestCase):
     def test_success_shows_the_summary_and_the_worst_pages_and_links_to_the_panel(self):
         d = [entry(), entry("status-regression", "https://example.com/b", "200", "503", None), entry("recovered", "https://example.com/c", "miss", "hit", None)]
