@@ -1,0 +1,37 @@
+name: test
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    # The job name is the required check in the main ruleset: keep it `test`.
+    name: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Tools the tests need
+        # A missing tool turns its tests into silent skips, so fail loudly instead.
+        run: |
+          for t in bash jq node openssl curl gzip base64 ruby python3; do
+            command -v "$t" >/dev/null || { echo "::error::$t is missing on the runner"; exit 1; }
+          done
+      - name: Unit tests, none skipped
+        run: |
+          set -o pipefail
+          python3 -m unittest discover -s test -v 2>&1 | tee "$RUNNER_TEMP/unittest.log"
+          if grep -Eq 'skipped=[1-9]' "$RUNNER_TEMP/unittest.log"; then
+            echo "::error::tests were skipped on CI: a part of action.yml went unchecked"; exit 1
+          fi
