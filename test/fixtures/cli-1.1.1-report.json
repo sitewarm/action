@@ -1,0 +1,126 @@
+{
+  "tool": "sitewarm",
+  "version": "1.1.1",
+  "started_at": "2026-12-29T16:30:01.787961-06:00",
+  "finished_at": "2026-12-29T16:30:01.990367-06:00",
+  "duration_ms": 202,
+  "settings": {
+    "source": "urls.csv",
+    "top": 5,
+    "profiles": [
+      "desktop",
+      "mobile"
+    ],
+    "concurrency": 4,
+    "rps": 5,
+    "retry_interval": "10s",
+    "max_wait": "0s",
+    "run_timeout": "15m0s",
+    "fail_on": null,
+    "method": "GET"
+  },
+  "summary": {
+    "total": 3,
+    "by_state": {
+      "unknown": 3
+    },
+    "hit_ratio": 0,
+    "failed": 0,
+    "passed": true,
+    "verdict": "no cache state observed: all 2 requested results are unknown; deploy freshness not verified"
+  },
+  "warnings": [
+    "verified only at the CDN PoP serving this machine; other PoPs were not checked",
+    "a cache key that depends on device or User-Agent without saying so in Vary can make a hit unrepresentative of real users"
+  ],
+  "results": [
+    {
+      "url": "https://example.com/a",
+      "profile": "desktop",
+      "final_url": "https://example.com/c",
+      "redirects": [
+        {
+          "url": "https://example.com/a",
+          "status": 301
+        },
+        {
+          "url": "https://example.com/b",
+          "status": 302
+        }
+      ],
+      "initial_state": "unknown",
+      "state": "unknown",
+      "failed": false,
+      "attempts": 1,
+      "http_status": 200,
+      "ttfb_first_ms": 0,
+      "ttfb_final_ms": 0,
+      "time_to_hit_ms": null,
+      "cache_control": "no-store",
+      "set_cookie": true,
+      "set_cookie_names": [
+        "sess"
+      ],
+      "indexability": "noindex",
+      "indexability_detail": "X-Robots-Tag: noindex",
+      "warmed": false,
+      "method": "GET",
+      "warnings": [
+        "redirected: https://example.com/a → https://example.com/c"
+      ]
+    },
+    {
+      "url": "https://example.com/a",
+      "profile": "mobile",
+      "final_url": "https://example.com/c",
+      "redirects": [
+        {
+          "url": "https://example.com/a",
+          "status": 301
+        },
+        {
+          "url": "https://example.com/b",
+          "status": 302
+        }
+      ],
+      "initial_state": "unknown",
+      "state": "unknown",
+      "failed": false,
+      "attempts": 1,
+      "http_status": 200,
+      "ttfb_first_ms": 0,
+      "ttfb_final_ms": 0,
+      "time_to_hit_ms": null,
+      "cache_control": "no-store",
+      "set_cookie": true,
+      "set_cookie_names": [
+        "sess"
+      ],
+      "indexability": "noindex",
+      "indexability_detail": "X-Robots-Tag: noindex",
+      "warmed": false,
+      "method": "GET",
+      "warnings": [
+        "redirected: https://example.com/a → https://example.com/c"
+      ]
+    },
+    {
+      "url": "https://example.com/",
+      "profile": "desktop",
+      "final_url": "https://example.com/",
+      "initial_state": "unknown",
+      "state": "unknown",
+      "failed": false,
+      "attempts": 1,
+      "http_status": 200,
+      "ttfb_first_ms": 0,
+      "ttfb_final_ms": 0,
+      "time_to_hit_ms": null,
+      "set_cookie": false,
+      "indexability": "indexable",
+      "canonical": "https://example.com/",
+      "warmed": false,
+      "method": "GET"
+    }
+  ]
+}

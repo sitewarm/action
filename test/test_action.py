@@ -28,7 +28,7 @@ EVIDENCE = re.compile(r"\n\n### Evidence from the runner\n.*?(?=\n\n\*\*Incomple
 
 
 def without_evidence(files: dict) -> dict:
-    """The goldens predate the evidence section (v1.3.0): they still prove that everything else is byte for byte what it was."""
+    """The goldens predate the evidence section (added in v1.2.0): they still prove that everything else is byte for byte what it was."""
     return {k: (EVIDENCE.sub("", v) if k == "summary.md" else v) for k, v in files.items()}
 
 
@@ -154,7 +154,7 @@ class IncompleteRunIsAWarning(unittest.TestCase):
 
 
 class EvidenceInTheCheck(unittest.TestCase):
-    """The Check shows what the runner saw for the URLs behind the verdict (v1.3.0). Runner only: see test_receipt for the receipt."""
+    """The Check shows what the runner saw for the URLs behind the verdict (v1.2.0). Runner only: see test_receipt for the receipt."""
 
     @classmethod
     def setUpClass(cls):
@@ -197,7 +197,7 @@ class EvidenceInTheCheck(unittest.TestCase):
         self.assertNotIn("set-cookie:", self.text.lower())
 
     def test_gaps_are_documented_not_invented(self):
-        self.assertIn("Not in the report of CLI 1.0.2, so not shown and never guessed", self.text)
+        self.assertIn("Not in the report of the pinned CLI, so not shown and never guessed", self.text)
         self.assertNotIn("location:", self.text.lower())  # no Location value exists in the report; only the chain is shown
 
     def test_at_most_ten_urls_and_the_rest_are_counted(self):
@@ -244,8 +244,11 @@ class EvidenceInTheCheck(unittest.TestCase):
 
 
 DOWNLOAD = "Download and verify the sitewarm CLI"
-PIN_AMD64 = "8daad022e9eed93e435d843f0a9a984c6b70bd00615518571a48c308e5e70abc"
-PIN_ARM64 = "a2f5beaec3b6700fd53496b227115c23e7859b003aea1b80e561e03ce803a2fa"
+DEFAULT = "1.1.1"
+PIN_AMD64 = "7dac7477c4a6de6f8483591d4bcc4cb23f3e542c5cc6085b94d9b3a26caf9f48"  # the default, 1.1.1
+PIN_ARM64 = "7156904fa6d0723e319d0020e7928e5a434317ae455644f78f0da1909c7ff19a"
+OLD_AMD64 = "8daad022e9eed93e435d843f0a9a984c6b70bd00615518571a48c308e5e70abc"  # 1.0.2, still pinned
+OLD_ARM64 = "a2f5beaec3b6700fd53496b227115c23e7859b003aea1b80e561e03ce803a2fa"
 SEMVER_ERROR = "version must be a semantic version"
 
 
@@ -265,7 +268,7 @@ def fake_archive(tmp: pathlib.Path) -> tuple[pathlib.Path, str]:
 
 
 class PinTable(unittest.TestCase):
-    def run_download(self, version: str, arch: str = "X64", pin_to_fake: bool = False, serve_fake: bool = True):
+    def run_download(self, version: str, arch: str = "X64", pin_to_fake: bool = False, serve_fake: bool = True, pins=None):
         """Runs the download step against a fake curl that logs its arguments and copies a stub archive to -o."""
         tmp = pathlib.Path(tempfile.mkdtemp())
         bindir = tmp / "bin"
@@ -278,38 +281,40 @@ class PinTable(unittest.TestCase):
         curl.chmod(curl.stat().st_mode | stat.S_IEXEC)
         script = step_script(ACTION, DOWNLOAD)
         if pin_to_fake:  # same script, the pin for this architecture replaced by the hash of the stub archive
-            old = PIN_AMD64 if arch == "X64" else PIN_ARM64
+            old = (pins or (PIN_AMD64, PIN_ARM64))[0 if arch == "X64" else 1]
             assert script.count(old) == 1
             script = script.replace(old, fake_sha)
         env = {"VERSION": version, "RUNNER_OS": "Linux", "RUNNER_ARCH": arch, "RUNNER_TEMP": str(tmp), "CURL_LOG": str(log), "ARCHIVE": str(archive)}
         r = run_script(script, env, str(bindir))
         return r, (log.read_text() if log.exists() else ""), tmp / "sitewarm-cli"
 
-    def test_version_in_the_table_downloads_that_archive_and_checks_it(self):
-        for arch, name in (("X64", "amd64"), ("ARM64", "arm64")):
-            r, curl, d = self.run_download("1.0.2", arch, pin_to_fake=True)
-            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-            self.assertEqual(curl.strip().splitlines().__len__(), 1, curl)  # one request, for the archive only
-            self.assertIn(f"/v1.0.2/sitewarm_1.0.2_linux_{name}.tar.gz", curl)
-            self.assertNotIn("checksums.txt", curl)
-            self.assertIn("sitewarm version stub", r.stdout)  # extracted and run
-            self.assertEqual((d / "expected.sha256").read_text().split()[1], f"sitewarm_1.0.2_linux_{name}.tar.gz")
+    def test_every_version_in_the_table_downloads_that_archive_and_checks_it(self):
+        for v, pins in (("1.1.1", (PIN_AMD64, PIN_ARM64)), ("1.0.2", (OLD_AMD64, OLD_ARM64))):
+            for arch, name in (("X64", "amd64"), ("ARM64", "arm64")):
+                r, curl, d = self.run_download(v, arch, pin_to_fake=True, pins=pins)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertEqual(curl.strip().splitlines().__len__(), 1, curl)  # one request, for the archive only
+                self.assertIn(f"https://github.com/sitewarm/sitewarm/releases/download/v{v}/sitewarm_{v}_linux_{name}.tar.gz", curl)
+                self.assertNotIn("checksums.txt", curl)
+                self.assertIn("sitewarm version stub", r.stdout)  # extracted and run
+                self.assertEqual((d / "expected.sha256").read_text().split()[1], f"sitewarm_{v}_linux_{name}.tar.gz")
 
     def test_a_wrong_checksum_fails_and_nothing_is_extracted(self):
-        r, curl, d = self.run_download("1.0.2")  # the real pin against a stub archive
-        self.assertNotEqual(r.returncode, 0)
-        self.assertIn("FAILED", r.stdout + r.stderr)
-        self.assertFalse((d / "sitewarm").exists())
-        self.assertNotIn("sitewarm version stub", r.stdout)
+        for v in ("1.1.1", "1.0.2"):
+            r, curl, d = self.run_download(v)  # the real pin against a stub archive
+            self.assertNotEqual(r.returncode, 0, v)
+            self.assertIn("FAILED", r.stdout + r.stderr, v)
+            self.assertFalse((d / "sitewarm").exists(), v)
+            self.assertNotIn("sitewarm version stub", r.stdout, v)
 
     def test_a_valid_version_that_is_not_in_the_table_fails_before_any_request(self):
-        for v in ("1.0.1", "1.0.3", "1.1.0", "1.1.0-rc.1", "2.0.0", "0.0.1", "1.0.2-rc.1", "1.0.2+build.5", "10.20.30"):
+        for v in ("1.0.1", "1.0.3", "1.1.0", "1.1.2", "1.2.0", "1.1.0-rc.1", "2.0.0", "0.0.1", "1.0.2-rc.1", "1.1.1+build.5", "10.20.30"):  # 1.1.0 was tagged on the wrong commit and is never pinned
             r, curl, _ = self.run_download(v)
             self.assertNotEqual(r.returncode, 0, v)
             self.assertEqual(curl, "", v)  # no request of any kind, checksums.txt included
             self.assertIn("::error title=sitewarm::", r.stdout, v)
             self.assertIn(f"version {v} is not pinned", r.stdout, v)
-            self.assertIn("pinned: 1.0.2", r.stdout, v)
+            self.assertIn("pinned: 1.0.2,1.1.1", r.stdout, v)
             self.assertNotIn(SEMVER_ERROR, r.stdout, v)
 
     def test_a_malformed_version_fails_before_any_request_and_is_never_echoed(self):
@@ -325,7 +330,7 @@ class PinTable(unittest.TestCase):
     def test_an_empty_override_means_the_pinned_default(self):
         r, curl, _ = self.run_download("", pin_to_fake=True)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn("/v1.0.2/sitewarm_1.0.2_linux_amd64.tar.gz", curl)
+        self.assertIn(f"/v{DEFAULT}/sitewarm_{DEFAULT}_linux_amd64.tar.gz", curl)
         self.assertNotIn("checksums.txt", curl)
 
     def test_other_platforms_still_fail_before_any_request(self):
@@ -353,6 +358,8 @@ class PinTable(unittest.TestCase):
         default = re.search(r"\n  version:\n(?:    .*\n)*?    default: '([^']+)'\n", pathlib.Path(ACTION).read_text())
         self.assertIsNotNone(default)
         self.assertIn(default.group(1), {r[0] for r in rows})  # the input default is pinned
+        self.assertEqual(default.group(1), DEFAULT)
+        self.assertNotIn("1.1.0", {r[0] for r in rows})  # tagged on the wrong commit upstream: never pin it
         self.assertIn(f'default_version="{default.group(1)}"', script)
 
     def test_the_readme_version_row_names_exactly_the_pinned_versions_and_the_default(self):
@@ -376,3 +383,19 @@ class PinTable(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Cli111Report(unittest.TestCase):
+    """A report written by sitewarm CLI 1.1.1 (a real run against a local test server, host renamed) goes through the verdict step.
+    1.1.1 only adds fields (canonical, warmed, method, set_cookie_names, duration_ms); the ones the action reads keep their meaning."""
+
+    def test_the_verdict_and_the_evidence_are_built_and_cookie_names_are_not_shown(self):
+        files = render("cli-1.1.1-report.json", None, fail_on="5xx,noindex,client-error")
+        self.assertEqual(files["conclusion.txt"].strip(), "failure")  # the /a page answers X-Robots-Tag: noindex
+        text = files["summary.md"]
+        self.assertIn("### Evidence from the runner", text)
+        self.assertIn("no-store", text)
+        self.assertIn("`Set-Cookie`", text)  # shown as present only
+        self.assertNotIn("sess", text.replace("session", ""))  # the cookie name from set_cookie_names never reaches the Check
+        self.assertIn("pinned CLI", text)  # the gap note names no CLI version that could go stale
+        self.assertNotIn("CLI 1.0.2", text)

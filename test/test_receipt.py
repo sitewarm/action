@@ -130,7 +130,7 @@ def unescaped_pipes(line):
 
 @unittest.skipUnless(shutil.which("openssl") and shutil.which("curl") and shutil.which("jq"), "needs openssl, curl and jq")
 class ReceiptIsUnchangedByEvidence(unittest.TestCase):
-    """v1.3.0 shows cache headers in the Check only. The receipt contract says "no header values": the payload must not change."""
+    """v1.2.0 shows cache headers in the Check only. The receipt contract says "no header values": the payload must not change."""
     URL_KEYS = {"url", "profile", "cache", "warmed", "status", "indexability", "canonical", "ttfb_ms"}
     TOP_KEYS = {"schema", "run", "commit", "repo", "environment", "client", "measured_from", "urls"}
 
@@ -139,7 +139,7 @@ class ReceiptIsUnchangedByEvidence(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertEqual(len(reqs), 1)
         body = reqs[0]["body"]
-        self.assertEqual(body, json.loads((FIX / golden).read_text()))  # golden made with the receipt step of v1.2.0
+        self.assertEqual(body, json.loads((FIX / golden).read_text()))  # golden made with the receipt step before the evidence section
         self.assertEqual(set(body), self.TOP_KEYS)
         self.assertEqual(set(body["measured_from"]), {"kind", "pop"})
         for u in body["urls"]:
@@ -556,3 +556,21 @@ class ReceiptFailOnInput(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipUnless(shutil.which("openssl") and shutil.which("curl") and shutil.which("jq"), "needs openssl, curl and jq")
+class ReceiptFromCli111(unittest.TestCase):
+    """CLI 1.1.1 reports canonical and warmed (and cookie names, which are not part of the contract)."""
+
+    def test_payload_keeps_the_contract_keys_carries_canonical_and_warmed_and_no_cookie_names(self):
+        rc, out, _, _, reqs = send({"body": ok_response()}, report="cli-1.1.1-report.json")
+        self.assertEqual(rc, 0, out)
+        body = reqs[0]["body"]
+        self.assertEqual(set(body), ReceiptIsUnchangedByEvidence.TOP_KEYS)
+        for u in body["urls"]:
+            self.assertLessEqual(set(u), ReceiptIsUnchangedByEvidence.URL_KEYS)
+            self.assertIn("warmed", u)
+        self.assertIn("https://example.com/", [u.get("canonical") for u in body["urls"]])  # reported by 1.1.1, already in the payload contract
+        wire = json.dumps(body).lower()
+        for leaked in ("sess", "set_cookie", "cookie", "no-store", "method", "x-robots-tag"):
+            self.assertNotIn(leaked, wire)
