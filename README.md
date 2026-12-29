@@ -54,13 +54,23 @@ Vercel and Cloudflare create `deployment_status` events for every deploy. The ac
 | `top` | `30` | How many URLs to check, 1 to 50. |
 | `environment` | `production` | Deployment environment that triggers the check. |
 | `fail-on` | empty (local uses `5xx,noindex,client-error`) | What turns the Check red. Unset, only real breakage is red: a 5xx or unreachable page, a page that answers with a 4xx (such as a 404 in your sitemap), or a `noindex` page. Cache problems and redirect errors are not red. Add `regression` (a page that was a HIT is not now), `miss` or `incomplete` for a stricter Check; an explicit value is honored as written. |
-| `version` | `1.0.2` | sitewarm CLI release, without the leading `v`. Only versions pinned in the action together with their SHA-256 are accepted (today: `1.0.2`). Anything that is not a semantic version fails, and a valid version that is not pinned fails with the list of pinned ones; neither makes any request. Empty means the default. A new CLI version arrives with a new release of the action. The download is verified against the pinned SHA-256 before it runs. |
+| `version` | `1.1.1` | sitewarm CLI release, without the leading `v`. Only versions pinned in the action together with their SHA-256 are accepted (today: `1.0.2`, `1.1.1`). Anything that is not a semantic version fails, and a valid version that is not pinned fails with the list of pinned ones; neither makes any request. Empty means the default. A new CLI version arrives with a new release of the action. The download is verified against the pinned SHA-256 before it runs. |
 | `site-token` | empty | Optional, local mode only. A sitewarm site token (`swr_...`) from your site page. Store it as a secret. See [Deploy history](#deploy-history-optional). Setting it in hosted mode fails the step. |
 | `receipt-endpoint` | `https://sitewarm.dev/api/ingest/deploy-receipts` | Where the receipt goes when `site-token` is set. Must be `https`. |
 | `receipt-fail-on` | `never` | Local mode, needs `site-token`. `never`: a receipt that cannot be sent never fails the step. `regression`: fail the step when sitewarm reports new regressions since the previous receipt, or when the receipt could not be saved. `not-warm`: also fail when a checked page is not served from cache. The Check is always published first. See [Failure policy](#failure-policy). |
 | `github-token` | the workflow token | Needs `checks: write`, `deployments: read` and `contents: read`. |
 
 Output: `conclusion` (`success`, `neutral` or `failure`). `run-id`, `hit-ratio` and `report-url` are empty in local mode.
+
+### The CLI download (local mode)
+
+Local mode runs the open-source [sitewarm CLI](https://github.com/sitewarm/sitewarm) on the runner. The step "Download and verify the sitewarm CLI" does this, and nothing else is fetched at that point:
+
+- **What:** one archive, `sitewarm_<version>_linux_<amd64|arm64>.tar.gz`, from the GitHub release `v<version>` of `sitewarm/sitewarm` (`https://github.com/sitewarm/sitewarm/releases/download/v<version>/...`). The default is `1.1.1`; `1.0.2` is also pinned.
+- **How it is verified:** the SHA-256 of each archive is written in `action.yml` (the pin table), so it is fixed by the release of the action you use, not read from the download site. The archive is checked with `sha256sum -c` before anything is extracted or run; a mismatch fails the step. The release's own `checksums.txt` is never used, because a file served next to the archive proves integrity but not authenticity.
+- **Which versions:** only versions in the pin table. Any other version, including a newer one, fails before any request is made. A new CLI version arrives with a new release of the action. Pin the action by commit SHA to freeze the CLI too.
+- **Platform:** Linux runners, `x64` or `arm64`.
+- **Not sent anywhere:** the download is a plain GET of a public release asset; it carries no token and no data about your repository.
 
 ## Hosted mode
 
@@ -119,7 +129,7 @@ jobs:
 
 - **Green:** every checked page is served from cache and nothing got worse.
 - **Neutral (warning):** nothing is broken, but some pages are not served from cache (a MISS, a bypass, a bot challenge, or a page that was a HIT in the previous deploy and is not now) or nothing could be verified. The step prints a `warning` annotation and the job summary says which pages and why, with the likely cause and a fix when the response headers show one. This is a warning on purpose: the Check is measured from one runner at one point of presence, so a cold cache there is not proof that the deploy broke anything.
-- **Red:** real breakage: a page that answers with a 5xx or cannot be reached, a page that answers with a 4xx (a 404 for a URL in your sitemap is a broken page, as in the sitewarm engine), or a page that is `noindex`.
+- **Red:** real breakage: a page that answers with a 5xx or cannot be reached, a page that answers with a 4xx (a 404 for a URL in your sitemap is a broken page, as in the sitewarm CLI), or a page that is `noindex`.
 
 To make cache problems red too, set `fail-on: 5xx,noindex,client-error,regression` (a page that was a HIT and is not now) or add `miss`. A `fail-on` you set yourself is always honored as written, so `fail-on: 5xx,noindex` makes a 4xx page a warning again.
 
@@ -137,9 +147,9 @@ For each URL, under "Evidence from the runner":
 - the request sequence the CLI recorded: first state, last state and the number of requests, for example `MISS` -> `HIT` over 2 requests (HIT on request 2 of 2), or `ERROR` on the first and on the last of 4 requests. A page that was not a HIT on the first request and was a HIT after the CLI repeated it is listed separately, so a one-off MISS is easy to tell from a MISS that stays;
 - the state of the same URL in the previous Production deploy, when there is a previous receipt.
 
-Privacy: this is shown only in the Check and the job summary, in your repository. Nothing new is sent to sitewarm: the receipt payload is exactly what "What is sent" lists, and a test compares it with the payload of v1.2.0. A header whose name suggests a credential (`set-cookie`, `authorization`, anything with token, key, secret, password or session in its name) is never printed, and a value that looks like a token, key, secret, password or bearer credential is replaced with `[redacted]`.
+Privacy: this is shown only in the Check and the job summary, in your repository. Nothing new is sent to sitewarm: the receipt payload is exactly what "What is sent" lists, and a test compares it with the payload from before the evidence section. A header whose name suggests a credential (`set-cookie`, `authorization`, anything with token, key, secret, password or session in its name) is never printed, and a value that looks like a token, key, secret, password or bearer credential is replaced with `[redacted]`.
 
-What it cannot show, because the pinned CLI (1.0.2) does not report it: the status and headers of the requests between the first and the last, the `Location` value of a redirect (the chain is shown), and `X-Robots-Tag` unless it makes the page `noindex`. These are shown as absent and never guessed. It is still one runner at one PoP: the evidence tells you what that runner saw, not what other PoPs serve. See `docs/specs/evidence-in-the-check.md`.
+What it cannot show, because the pinned CLI (1.0.2 and 1.1.1) does not report it: the status and headers of the requests between the first and the last, the `Location` value of a redirect (the chain is shown), and `X-Robots-Tag` unless it makes the page `noindex`. These are shown as absent and never guessed. It is still one runner at one PoP: the evidence tells you what that runner saw, not what other PoPs serve. See `docs/specs/evidence-in-the-check.md`.
 
 ## Deploy history (optional)
 
