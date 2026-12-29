@@ -13,6 +13,6 @@
 - Nothing new is sent to sitewarm: the receipt payload is unchanged (tested against a golden made before the evidence section). `Set-Cookie` appears only as present; credential-looking headers are never printed and credential-looking values are redacted.
 - Gap: the CLI records only the first and the last request, so the requests in between, `Location` values and `X-Robots-Tag` (unless it makes a page `noindex`) are not shown. This holds for CLI 1.0.2 and 1.1.1.
 
-## 1.1.1
+## 1.1.1 (action; unrelated to CLI 1.1.1)
 
 - `action.yml` loads in strict YAML parsers; the jq verdict title compiles on jq 1.7.

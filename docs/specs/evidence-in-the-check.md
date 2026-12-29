@@ -1,6 +1,6 @@
 # Spec: evidence in the Check (v1.2.0)
 
-Reason: the synthetic ICP panel (2026-12-24) objection "false cache reds from a single vantage point" asks to see what was measured before believing a red or a warning. v1.2.0 made cache a warning; this shows the evidence behind both.
+Reason: user feedback (2026-12-24) objected to "false cache reds from a single vantage point" and asked to see what was measured before believing a red or a warning. v1.2.0 made cache a warning; this shows the evidence behind both.
 
 ## Design
 
@@ -11,7 +11,7 @@ Reason: the synthetic ICP panel (2026-12-24) objection "false cache reds from a 
 - Pages that were not a HIT on the first request and were a HIT after the CLI repeated it are listed (up to 5), whenever the section is shown.
 - The section is absent when every checked page is a HIT and none was warmed by a repeat.
 
-## Fields used (CLI 1.0.2: `internal/report/report.go` of sitemap_warmup at tag `v1.0.2`, read only)
+## Fields used (the CLI's JSON report format, CLI 1.0.2)
 
 Used: `pop`, `http_status`, `cdn`, `cache_status_raw`, `other_cdns[].raw`, `age`, `cache_control`, `vary`, `set_cookie` (bool), `indexability`, `indexability_detail`, `redirects[]` and `final_url`, `initial_state`, `state`, `attempts`, `time_to_hit_ms`, `ttfb_first_ms`, `ttfb_final_ms`.
 

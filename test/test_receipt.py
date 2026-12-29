@@ -554,10 +554,6 @@ class ReceiptFailOnInput(unittest.TestCase):
         self.assertIn("receipt-fail-on is only for mode: local", out)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 @unittest.skipUnless(shutil.which("openssl") and shutil.which("curl") and shutil.which("jq"), "needs openssl, curl and jq")
 class ReceiptFromCli111(unittest.TestCase):
     """CLI 1.1.1 reports canonical and warmed (and cookie names, which are not part of the contract)."""
@@ -574,3 +570,7 @@ class ReceiptFromCli111(unittest.TestCase):
         wire = json.dumps(body).lower()
         for leaked in ("sess", "set_cookie", "cookie", "no-store", "method", "x-robots-tag"):
             self.assertNotIn(leaked, wire)
+
+
+if __name__ == "__main__":
+    unittest.main()

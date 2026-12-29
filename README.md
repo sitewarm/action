@@ -129,7 +129,7 @@ jobs:
 
 - **Green:** every checked page is served from cache and nothing got worse.
 - **Neutral (warning):** nothing is broken, but some pages are not served from cache (a MISS, a bypass, a bot challenge, or a page that was a HIT in the previous deploy and is not now) or nothing could be verified. The step prints a `warning` annotation and the job summary says which pages and why, with the likely cause and a fix when the response headers show one. This is a warning on purpose: the Check is measured from one runner at one point of presence, so a cold cache there is not proof that the deploy broke anything.
-- **Red:** real breakage: a page that answers with a 5xx or cannot be reached, a page that answers with a 4xx (a 404 for a URL in your sitemap is a broken page, as in the sitewarm engine), or a page that is `noindex`.
+- **Red:** real breakage: a page that answers with a 5xx or cannot be reached, a page that answers with a 4xx (a 404 for a URL in your sitemap is a broken page, as in the sitewarm CLI), or a page that is `noindex`.
 
 To make cache problems red too, set `fail-on: 5xx,noindex,client-error,regression` (a page that was a HIT and is not now) or add `miss`. A `fail-on` you set yourself is always honored as written, so `fail-on: 5xx,noindex` makes a 4xx page a warning again.
 

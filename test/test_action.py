@@ -93,7 +93,7 @@ class SummaryEscaping(unittest.TestCase):
 
 
 class CacheProblemsAreWarningsByDefault(unittest.TestCase):
-    """Owner decision 2026-12-24: red only for real breakage; MISS, BYPASS and HIT-to-not-HIT are a warning (neutral)."""
+    """Decision 2026-12-24: red only for real breakage; MISS, BYPASS and HIT-to-not-HIT are a warning (neutral)."""
 
     def test_default_a_cache_regression_is_neutral_with_a_warning_annotation(self):
         out = render("cache-only-report.json", "cache-only-prev.json", fail_on="", with_stdout=True)
@@ -128,7 +128,7 @@ class CacheProblemsAreWarningsByDefault(unittest.TestCase):
 
 
 class IncompleteRunIsAWarning(unittest.TestCase):
-    """Owner decision 2026-12-24: a run that did not check every URL is a warning (neutral), not a failure."""
+    """Decision 2026-12-24: a run that did not check every URL is a warning (neutral), not a failure."""
 
     def test_default_all_hit_but_incomplete_is_neutral_not_green_with_a_warning(self):
         out = render("incomplete-report.json", None, fail_on="", with_stdout=True)
@@ -381,10 +381,6 @@ class PinTable(unittest.TestCase):
         self.assertNotIn("checksums.txt", (ROOT / "README.md").read_text().split("`version`")[1].split("\n")[0])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class Cli111Report(unittest.TestCase):
     """A report written by sitewarm CLI 1.1.1 (a real run against a local test server, host renamed) goes through the verdict step.
     1.1.1 only adds fields (canonical, warmed, method, set_cookie_names, duration_ms); the ones the action reads keep their meaning."""
@@ -399,3 +395,7 @@ class Cli111Report(unittest.TestCase):
         self.assertNotIn("sess", text.replace("session", ""))  # the cookie name from set_cookie_names never reaches the Check
         self.assertIn("pinned CLI", text)  # the gap note names no CLI version that could go stale
         self.assertNotIn("CLI 1.0.2", text)
+
+
+if __name__ == "__main__":
+    unittest.main()
